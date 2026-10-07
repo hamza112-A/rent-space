@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 require('dotenv').config();
+require('../src/config/env');
 
 // User Schema (simplified version)
 const userSchema = new mongoose.Schema({

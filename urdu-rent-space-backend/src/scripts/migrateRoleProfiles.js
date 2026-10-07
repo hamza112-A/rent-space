@@ -13,6 +13,7 @@
 // naturally as new role-tagged reviews come in.
 
 require('dotenv').config();
+require('../config/env');
 const mongoose = require('mongoose');
 const User = require('../models/User');
 const Review = require('../models/Review');

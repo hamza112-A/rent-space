@@ -1,4 +1,5 @@
 const twilio = require('twilio');
+const config = require('../config/env');
 
 let cachedClient = null;
 
@@ -8,8 +9,8 @@ let cachedClient = null;
  * @returns {boolean} True if SMS can be sent
  */
 const isSMSConfigured = () => {
-  const sid = process.env.TWILIO_ACCOUNT_SID;
-  return Boolean(sid && sid.startsWith('AC') && process.env.TWILIO_AUTH_TOKEN);
+  const sid = config.TWILIO_ACCOUNT_SID;
+  return Boolean(sid && sid.startsWith('AC') && config.TWILIO_AUTH_TOKEN);
 };
 
 /**
@@ -29,8 +30,8 @@ const getClient = () => {
   }
 
   cachedClient = twilio(
-    process.env.TWILIO_ACCOUNT_SID,
-    process.env.TWILIO_AUTH_TOKEN
+    config.TWILIO_ACCOUNT_SID,
+    config.TWILIO_AUTH_TOKEN
   );
 
   return cachedClient;
@@ -55,7 +56,7 @@ const sendSMS = async (options) => {
 
     const result = await getClient().messages.create({
       body: message,
-      from: from || process.env.TWILIO_PHONE_NUMBER,
+      from: from || config.TWILIO_PHONE_NUMBER,
       to: to
     });
 
@@ -279,7 +280,7 @@ const getSMSStatus = async (messageSid) => {
 const testSMSConfig = async () => {
   try {
     // Test by fetching account info
-    const account = await getClient().api.accounts(process.env.TWILIO_ACCOUNT_SID).fetch();
+    const account = await getClient().api.accounts(config.TWILIO_ACCOUNT_SID).fetch();
     
     return {
       success: true,

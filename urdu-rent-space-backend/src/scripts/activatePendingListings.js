@@ -6,6 +6,7 @@
 // Usage: node src/scripts/activatePendingListings.js
 
 require('dotenv').config();
+require('../config/env');
 const mongoose = require('mongoose');
 const Listing = require('../models/Listing');
 

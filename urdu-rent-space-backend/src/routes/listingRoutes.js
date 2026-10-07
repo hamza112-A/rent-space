@@ -13,7 +13,8 @@ const { escapeRegex } = require('../utils/validation');
 const { parseCsv } = require('../utils/csv');
 const { FEATURED_BOOST } = require('../config/subscriptionPlans');
 const Organization = require('../models/Organization');
-const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+const config = require('../config/env');
+const stripe = require('stripe')(config.STRIPE_SECRET_KEY);
 
 // Business-tier team members act on the organization owner's listing pool
 // instead of their own — see models/Organization.js and "Multi-user team
@@ -367,7 +368,7 @@ router.post('/', protect, ownerOnly, upload.array('images', 10), asyncHandler(as
     const uploadPromises = req.files.map(async (file, index) => {
       try {
         // Try Cloudinary upload
-        if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY) {
+        if (config.CLOUDINARY_CLOUD_NAME && config.CLOUDINARY_API_KEY) {
           const result = await uploadToCloudinary(file.buffer, {
             folder: 'listings',
             width: 1200,
@@ -463,7 +464,7 @@ router.put('/:id', protect, upload.array('images', 10), asyncHandler(async (req,
     const existingCount = listing.images?.length || 0;
     const uploadPromises = req.files.map(async (file, index) => {
       try {
-        if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY) {
+        if (config.CLOUDINARY_CLOUD_NAME && config.CLOUDINARY_API_KEY) {
           const result = await uploadToCloudinary(file.buffer, {
             folder: 'listings',
             width: 1200,

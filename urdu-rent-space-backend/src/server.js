@@ -15,12 +15,17 @@ const { Server } = require('socket.io');
 // Load environment variables
 require('dotenv').config();
 
+// Validates process.env and exits with a clear message if anything required
+// is missing/invalid — must run before any other module reads process.env
+// (the stripe client below is constructed at module load time).
+const config = require('./config/env');
+
 // Import configurations
 const connectDB = require('./config/database');
 const { errorHandler, notFound } = require('./middleware/errorMiddleware');
 const socketHandler = require('./sockets/socketHandler');
 const Payment = require('./models/Payment');
-const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+const stripe = require('stripe')(config.STRIPE_SECRET_KEY);
 const { registerShutdown, isShuttingDown } = require('./utils/shutdown');
 const { version: packageVersion } = require('../package.json');
 
@@ -47,18 +52,16 @@ const server = createServer(app);
 // CORS_ORIGINS / CORS_ORIGIN_REGEX let this be driven by env; defaults match
 // today's hardcoded values so Vercel/Render keep working unchanged.
 const defaultOrigins = [
-  process.env.FRONTEND_URL || 'http://localhost:3000',
-  process.env.ADMIN_FRONTEND_URL || 'http://localhost:3001',
+  config.FRONTEND_URL || 'http://localhost:3000',
+  config.ADMIN_FRONTEND_URL || 'http://localhost:3001',
   'http://localhost:8080',
   'http://localhost:5173'
 ];
-const allowedOrigins = process.env.CORS_ORIGINS
-  ? process.env.CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean)
+const allowedOrigins = config.CORS_ORIGINS
+  ? config.CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean)
   : defaultOrigins;
 const defaultOriginRegex = /^https:\/\/rent-space-[a-z0-9]+-hamzas-projects-b2b7207b\.vercel\.app$/;
-const originRegex = process.env.CORS_ORIGIN_REGEX
-  ? new RegExp(process.env.CORS_ORIGIN_REGEX)
-  : defaultOriginRegex;
+const originRegex = config.CORS_ORIGIN_REGEX ? new RegExp(config.CORS_ORIGIN_REGEX) : defaultOriginRegex;
 const isAllowedOrigin = (origin) => !origin || allowedOrigins.includes(origin) || originRegex.test(origin);
 
 // Initialize Socket.IO
@@ -75,9 +78,9 @@ connectDB();
 
 // Trust proxy (for rate limiting behind reverse proxy): 1 hop on Render
 // today, 2 behind Caddy -> nginx once the Oracle cutover (phase 7) lands.
-app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS ?? 1));
+app.set('trust proxy', config.TRUST_PROXY_HOPS);
 
-const API_PREFIX = `/api/${process.env.API_VERSION || 'v1'}`;
+const API_PREFIX = `/api/${config.API_VERSION}`;
 
 // Stripe webhook: MUST be registered before express.json() below, since Stripe
 // signature verification requires the raw, unparsed request body. If this were
@@ -86,14 +89,14 @@ const API_PREFIX = `/api/${process.env.API_VERSION || 'v1'}`;
 app.post(`${API_PREFIX}/payments/webhook`, express.raw({ type: 'application/json' }), async (req, res) => {
   const sig = req.headers['stripe-signature'];
 
-  if (!process.env.STRIPE_WEBHOOK_SECRET) {
+  if (!config.STRIPE_WEBHOOK_SECRET) {
     console.error('STRIPE_WEBHOOK_SECRET is not configured; rejecting webhook request.');
     return res.status(500).send('Webhook not configured');
   }
 
   let event;
   try {
-    event = stripe.webhooks.constructEvent(req.body, sig, process.env.STRIPE_WEBHOOK_SECRET);
+    event = stripe.webhooks.constructEvent(req.body, sig, config.STRIPE_WEBHOOK_SECRET);
   } catch (err) {
     console.error('Webhook signature verification failed:', err.message);
     return res.status(400).send(`Webhook Error: ${err.message}`);
@@ -142,11 +145,11 @@ app.use(helmet({
 
 // Rate limiting
 const limiter = rateLimit({
-  windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000, // 15 minutes
-  max: parseInt(process.env.RATE_LIMIT_MAX_REQUESTS) || 100, // limit each IP to 100 requests per windowMs
+  windowMs: config.RATE_LIMIT_WINDOW_MS,
+  max: config.RATE_LIMIT_MAX_REQUESTS,
   message: {
     error: 'Too many requests from this IP, please try again later.',
-    retryAfter: Math.ceil((parseInt(process.env.RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000) / 1000)
+    retryAfter: Math.ceil(config.RATE_LIMIT_WINDOW_MS / 1000)
   },
   standardHeaders: true,
   legacyHeaders: false,
@@ -158,7 +161,7 @@ app.use('/api/', limiter);
 // Stricter rate limiting for auth endpoints
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: process.env.NODE_ENV === 'development' ? 100 : 10, // More lenient in development
+  max: config.NODE_ENV === 'development' ? 100 : 10, // More lenient in development
   message: {
     error: 'Too many authentication attempts, please try again later.',
     retryAfter: 900
@@ -189,7 +192,7 @@ app.use(cookieParser());
 app.use(compression());
 
 // Logging middleware
-if (process.env.NODE_ENV === 'development') {
+if (config.NODE_ENV === 'development') {
   app.use(morgan('dev'));
 } else {
   app.use(morgan('combined'));
@@ -226,7 +229,7 @@ app.get('/health/live', (req, res) => {
     status: 'OK',
     timestamp: new Date().toISOString(),
     uptime: process.uptime(),
-    version: process.env.APP_VERSION || packageVersion
+    version: config.APP_VERSION || packageVersion
   });
 });
 
@@ -274,15 +277,15 @@ app.use(errorHandler);
 // the one in config/database.js and had no timeout.
 registerShutdown({ server, io });
 
-const PORT = process.env.PORT || 5000;
+const PORT = config.PORT;
 
 server.listen(PORT, () => {
   console.log(`
-🚀 Server running in ${process.env.NODE_ENV || 'development'} mode
+🚀 Server running in ${config.NODE_ENV} mode
 📡 Port: ${PORT}
 🌐 API: http://localhost:${PORT}${API_PREFIX}
 📊 Health: http://localhost:${PORT}/health
-🔗 Frontend: ${process.env.FRONTEND_URL || 'http://localhost:3000'}
+🔗 Frontend: ${config.FRONTEND_URL || 'http://localhost:3000'}
   `);
 });
 

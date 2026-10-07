@@ -54,13 +54,13 @@ Complete forgot password flow for users:
 
 ## 🔐 MongoDB Credentials
 
-**Username:** `admin`
-**Password:** `PybIf3qi4JQJewnJ4wqD0lQp`
+**Username:** `<your-db-user>`
+**Password:** `<your-db-password>`
 **Database:** `urdu_rent_space`
 
 **Connection String:**
 ```
-mongodb+srv://hamzakhan68485537_db_user:Z0kqUDT51V8ekxZm@cluster0.ydy8xtc.mongodb.net/urdu-rent-space
+mongodb+srv://<user>:<password>@<cluster>.mongodb.net/urdu-rent-space
 ```
 
 *(Backend already uses this in `.env`)*

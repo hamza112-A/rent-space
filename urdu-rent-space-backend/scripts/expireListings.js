@@ -4,6 +4,7 @@
  */
 
 require('dotenv').config();
+require('../src/config/env');
 const mongoose = require('mongoose');
 const Listing = require('../src/models/Listing');
 

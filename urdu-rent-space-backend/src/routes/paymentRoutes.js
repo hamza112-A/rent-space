@@ -7,7 +7,8 @@ const User = require('../models/User');
 const asyncHandler = require('../middleware/asyncHandler');
 
 // Initialize Stripe
-const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+const config = require('../config/env');
+const stripe = require('stripe')(config.STRIPE_SECRET_KEY);
 
 // @route   GET /api/v1/payments
 router.get('/', protect, asyncHandler(async (req, res) => {

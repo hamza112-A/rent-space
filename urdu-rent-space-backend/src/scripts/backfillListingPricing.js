@@ -6,6 +6,7 @@
 // Usage: node src/scripts/backfillListingPricing.js
 
 require('dotenv').config();
+require('../config/env');
 const mongoose = require('mongoose');
 const Listing = require('../models/Listing');
 

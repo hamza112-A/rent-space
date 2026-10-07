@@ -4,8 +4,9 @@ const Payout = require('../models/Payout');
 const asyncHandler = require('../middleware/asyncHandler');
 const ErrorResponse = require('../utils/errorResponse');
 const mongoose = require('mongoose');
+const config = require('../config/env');
 
-const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+const stripe = require('stripe')(config.STRIPE_SECRET_KEY);
 
 // Stripe Connect isn't available for Pakistan-based accounts (Pakistan isn't
 // a Stripe Connect-supported country), so this only ever runs in Stripe test
@@ -14,7 +15,7 @@ const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
 // will actually work for Pakistani owners is the manual one below
 // (bank_transfer/jazzcash/easypaisa, processed by an admin). See
 // docs/redesign/08-earnings.md.
-const STRIPE_CONNECT_COUNTRY = process.env.STRIPE_CONNECT_COUNTRY || 'GB';
+const STRIPE_CONNECT_COUNTRY = config.STRIPE_CONNECT_COUNTRY;
 
 // @desc    Get earnings summary
 // @route   GET /api/v1/earnings/summary

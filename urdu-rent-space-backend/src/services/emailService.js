@@ -1,8 +1,9 @@
 const sgMail = require('@sendgrid/mail');
 const path = require('path');
 const fs = require('fs').promises;
+const config = require('../config/env');
 
-sgMail.setApiKey(process.env.SENDGRID_API_KEY);
+sgMail.setApiKey(config.SENDGRID_API_KEY);
 
 /**
  * Load email template
@@ -23,8 +24,8 @@ const loadTemplate = async (templateName, data = {}) => {
 
     // Replace common placeholders
     template = template.replace(/{{appName}}/g, 'Urdu Rent Space');
-    template = template.replace(/{{appUrl}}/g, process.env.FRONTEND_URL);
-    template = template.replace(/{{supportEmail}}/g, process.env.EMAIL_FROM);
+    template = template.replace(/{{appUrl}}/g, config.FRONTEND_URL);
+    template = template.replace(/{{supportEmail}}/g, config.EMAIL_FROM);
     template = template.replace(/{{currentYear}}/g, new Date().getFullYear());
 
     return template;
@@ -59,7 +60,7 @@ const sendEmail = async (options) => {
     }
 
     const mailOptions = {
-      from: { email: process.env.EMAIL_FROM, name: 'Urdu Rent Space' },
+      from: { email: config.EMAIL_FROM, name: 'Urdu Rent Space' },
       to: options.to,
       subject: options.subject,
       text: options.text,
@@ -103,7 +104,7 @@ const sendWelcomeEmail = async (user) => {
     data: {
       fullName: user.fullName,
       email: user.email,
-      loginUrl: `${process.env.FRONTEND_URL}/login`
+      loginUrl: `${config.FRONTEND_URL}/login`
     }
   });
 };
@@ -187,7 +188,7 @@ const sendBookingConfirmation = async (booking) => {
       currency: booking.pricing.currency,
       renterName: renter.fullName,
       renterPhone: renter.phone,
-      dashboardUrl: `${process.env.FRONTEND_URL}/dashboard`
+      dashboardUrl: `${config.FRONTEND_URL}/dashboard`
     }
   });
 
@@ -234,7 +235,7 @@ const sendBookingStatusUpdate = async (booking, status) => {
       status: status,
       startDate: booking.startDate.toLocaleDateString(),
       endDate: booking.endDate.toLocaleDateString(),
-      dashboardUrl: `${process.env.FRONTEND_URL}/dashboard`
+      dashboardUrl: `${config.FRONTEND_URL}/dashboard`
     }
   });
 };
@@ -278,7 +279,7 @@ const sendNotificationEmail = async (user, notification) => {
       fullName: user.fullName,
       title: notification.title,
       message: notification.body,
-      actionUrl: notification.actionUrl || `${process.env.FRONTEND_URL}/dashboard`,
+      actionUrl: notification.actionUrl || `${config.FRONTEND_URL}/dashboard`,
       actionText: notification.actionText || 'View Dashboard'
     }
   });
@@ -290,10 +291,10 @@ const sendNotificationEmail = async (user, notification) => {
  */
 const testEmailConfig = async () => {
   try {
-    if (!process.env.SENDGRID_API_KEY) {
+    if (!config.SENDGRID_API_KEY) {
       throw new Error('SENDGRID_API_KEY is not set');
     }
-    if (!process.env.EMAIL_FROM) {
+    if (!config.EMAIL_FROM) {
       throw new Error('EMAIL_FROM is not set');
     }
 

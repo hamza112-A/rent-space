@@ -12,6 +12,7 @@ const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const readline = require('readline');
 require('dotenv').config();
+require('../src/config/env');
 
 const rl = readline.createInterface({
   input: process.stdin,

@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 require('dotenv').config();
+require('../src/config/env');
 
 const MONGODB_URI = process.env.MONGODB_URI;
 

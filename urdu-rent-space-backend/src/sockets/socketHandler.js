@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const config = require('../config/env');
 
 const socketHandler = (io) => {
   // Authentication middleware for sockets
@@ -11,7 +12,7 @@ const socketHandler = (io) => {
         return next(new Error('Authentication required'));
       }
 
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      const decoded = jwt.verify(token, config.JWT_SECRET);
       const user = await User.findById(decoded.id).select('-password');
       
       if (!user) {

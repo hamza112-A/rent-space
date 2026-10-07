@@ -82,15 +82,15 @@ If paused, click "Resume" and wait a few minutes.
 Check if username/password are correct.
 
 **Current credentials in `.env`:**
-- Username: `hamzakhan68485537_db_user`
-- Password: `Z0kqUDT51V8ekxZm`
-- Cluster: `cluster0.ydy8xtc.mongodb.net`
+- Username: `<your-db-user>`
+- Password: `<your-db-password>`
+- Cluster: `<your-cluster>.mongodb.net`
 - Database: `urdu-rent-space`
 
 **To verify:**
 1. Go to MongoDB Atlas
 2. Click "Database Access"
-3. Check if user `hamzakhan68485537_db_user` exists
+3. Check if your database user exists
 4. If not, create a new user or update `.env` with correct credentials
 
 ---
@@ -120,7 +120,7 @@ If these fail:
 I've already updated your `.env` with better options:
 
 ```env
-MONGODB_URI=mongodb+srv://hamzakhan68485537_db_user:Z0kqUDT51V8ekxZm@cluster0.ydy8xtc.mongodb.net/urdu-rent-space?retryWrites=true&w=majority
+MONGODB_URI=mongodb+srv://<user>:<password>@cluster0.ydy8xtc.mongodb.net/urdu-rent-space?retryWrites=true&w=majority
 ```
 
 The `?retryWrites=true&w=majority` parameters help with reliability.

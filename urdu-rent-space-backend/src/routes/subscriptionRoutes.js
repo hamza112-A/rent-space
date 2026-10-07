@@ -221,7 +221,8 @@ router.post('/create-payment', protect, asyncHandler(async (req, res) => {
   }
 
   const plan = SUBSCRIPTION_PLANS[planId];
-  const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+  const config = require('../config/env');
+  const stripe = require('stripe')(config.STRIPE_SECRET_KEY);
 
   // Create Stripe Payment Intent
   const paymentIntent = await stripe.paymentIntents.create({

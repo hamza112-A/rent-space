@@ -2,6 +2,7 @@ const jwt = require('jsonwebtoken');
 const asyncHandler = require('./asyncHandler');
 const ErrorResponse = require('../utils/errorResponse');
 const User = require('../models/User');
+const config = require('../config/env');
 
 // Protect routes - verify JWT token
 const protect = asyncHandler(async (req, res, next) => {
@@ -23,7 +24,7 @@ const protect = asyncHandler(async (req, res, next) => {
 
   try {
     // Verify token
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = jwt.verify(token, config.JWT_SECRET);
 
     // Get user from token
     const user = await User.findById(decoded.id);
@@ -299,7 +300,7 @@ const optionalAuth = asyncHandler(async (req, res, next) => {
 
   try {
     // Verify token
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = jwt.verify(token, config.JWT_SECRET);
 
     // Get user from token
     const user = await User.findById(decoded.id);

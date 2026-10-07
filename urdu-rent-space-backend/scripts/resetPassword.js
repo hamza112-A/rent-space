@@ -14,6 +14,7 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 require('dotenv').config();
+require('../src/config/env');
 
 // Get command line arguments
 const args = process.argv.slice(2);

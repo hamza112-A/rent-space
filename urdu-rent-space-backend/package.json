@@ -13,7 +13,8 @@
     "activate:pending-listings": "node src/scripts/activatePendingListings.js",
     "build": "echo 'No build step required for Node.js'",
     "lint": "eslint src/",
-    "lint:fix": "eslint src/ --fix"
+    "lint:fix": "eslint src/ --fix",
+    "check:env-example": "node scripts/check-env-example.js"
   },
   "keywords": [
     "rental",

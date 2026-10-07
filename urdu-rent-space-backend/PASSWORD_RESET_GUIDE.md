@@ -125,7 +125,7 @@ Before running the scripts, ensure:
 
 3. **`.env` file exists** with correct `MONGODB_URI`:
    ```
-   MONGODB_URI=mongodb+srv://hamzakhan68485537_db_user:Z0kqUDT51V8ekxZm@cluster0.ydy8xtc.mongodb.net/urdu-rent-space
+   MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/urdu-rent-space
    ```
 
 ---

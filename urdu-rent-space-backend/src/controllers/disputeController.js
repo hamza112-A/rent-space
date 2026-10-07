@@ -6,7 +6,8 @@ const Payment = require('../models/Payment');
 const asyncHandler = require('../middleware/asyncHandler');
 const ErrorResponse = require('../utils/errorResponse');
 const mongoose = require('mongoose');
-const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+const config = require('../config/env');
+const stripe = require('stripe')(config.STRIPE_SECRET_KEY);
 const { uploadToCloudinary } = require('../services/uploadService');
 const { logAdminAction } = require('../utils/adminAudit');
 

@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const config = require('../config/env');
 
 const userSchema = new mongoose.Schema({
   // Basic Information
@@ -519,8 +520,8 @@ userSchema.methods.getSignedJwtToken = function() {
       role: this.role,
       isAdmin: this.isAdmin
     },
-    process.env.JWT_SECRET,
-    { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
+    config.JWT_SECRET,
+    { expiresIn: config.JWT_EXPIRES_IN }
   );
 };
 
@@ -528,8 +529,8 @@ userSchema.methods.getSignedJwtToken = function() {
 userSchema.methods.generateRefreshToken = function() {
   const refreshToken = jwt.sign(
     { id: this._id },
-    process.env.JWT_REFRESH_SECRET,
-    { expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '30d' }
+    config.JWT_REFRESH_SECRET,
+    { expiresIn: config.JWT_REFRESH_EXPIRES_IN }
   );
 
   // Add refresh token to user's refreshTokens array
