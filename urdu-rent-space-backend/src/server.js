@@ -21,6 +21,8 @@ const { errorHandler, notFound } = require('./middleware/errorMiddleware');
 const socketHandler = require('./sockets/socketHandler');
 const Payment = require('./models/Payment');
 const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+const { registerShutdown, isShuttingDown } = require('./utils/shutdown');
+const { version: packageVersion } = require('../package.json');
 
 // Import routes
 const authRoutes = require('./routes/authRoutes');
@@ -42,14 +44,22 @@ const storefrontRoutes = require('./routes/storefrontRoutes');
 const app = express();
 const server = createServer(app);
 
-const allowedOrigins = [
+// CORS_ORIGINS / CORS_ORIGIN_REGEX let this be driven by env; defaults match
+// today's hardcoded values so Vercel/Render keep working unchanged.
+const defaultOrigins = [
   process.env.FRONTEND_URL || 'http://localhost:3000',
   process.env.ADMIN_FRONTEND_URL || 'http://localhost:3001',
   'http://localhost:8080',
   'http://localhost:5173'
 ];
-const vercelPreviewOrigin = /^https:\/\/rent-space-[a-z0-9]+-hamzas-projects-b2b7207b\.vercel\.app$/;
-const isAllowedOrigin = (origin) => !origin || allowedOrigins.includes(origin) || vercelPreviewOrigin.test(origin);
+const allowedOrigins = process.env.CORS_ORIGINS
+  ? process.env.CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean)
+  : defaultOrigins;
+const defaultOriginRegex = /^https:\/\/rent-space-[a-z0-9]+-hamzas-projects-b2b7207b\.vercel\.app$/;
+const originRegex = process.env.CORS_ORIGIN_REGEX
+  ? new RegExp(process.env.CORS_ORIGIN_REGEX)
+  : defaultOriginRegex;
+const isAllowedOrigin = (origin) => !origin || allowedOrigins.includes(origin) || originRegex.test(origin);
 
 // Initialize Socket.IO
 const io = new Server(server, {
@@ -63,8 +73,9 @@ const io = new Server(server, {
 // Connect to MongoDB
 connectDB();
 
-// Trust proxy (for rate limiting behind reverse proxy)
-app.set('trust proxy', 1);
+// Trust proxy (for rate limiting behind reverse proxy): 1 hop on Render
+// today, 2 behind Caddy -> nginx once the Oracle cutover (phase 7) lands.
+app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS ?? 1));
 
 const API_PREFIX = `/api/${process.env.API_VERSION || 'v1'}`;
 
@@ -195,7 +206,9 @@ app.use(hpp({
   whitelist: ['category', 'subcategory', 'features', 'sort', 'fields']
 }));
 
-// Health check endpoint
+// Health check endpoint — unchanged behaviour; Render and keep-alive.yml
+// depend on this returning 200 regardless of DB state until the phase 7
+// cutover switches it to the readiness behaviour.
 app.get('/health', (req, res) => {
   res.status(200).json({
     status: 'OK',
@@ -203,6 +216,29 @@ app.get('/health', (req, res) => {
     uptime: process.uptime(),
     environment: process.env.NODE_ENV,
     version: process.env.npm_package_version || '1.0.0'
+  });
+});
+
+// Liveness: the process is responding. No dependency checks, so a Mongo
+// blip never causes an orchestrator to restart a perfectly healthy process.
+app.get('/health/live', (req, res) => {
+  res.status(200).json({
+    status: 'OK',
+    timestamp: new Date().toISOString(),
+    uptime: process.uptime(),
+    version: process.env.APP_VERSION || packageVersion
+  });
+});
+
+// Readiness: only 200 when Mongo is connected and the process isn't mid-shutdown.
+app.get('/health/ready', (req, res) => {
+  const mongoReady = mongoose.connection.readyState === 1;
+  const ready = mongoReady && !isShuttingDown();
+
+  res.status(ready ? 200 : 503).json({
+    status: ready ? 'OK' : 'UNAVAILABLE',
+    timestamp: new Date().toISOString(),
+    checks: { mongo: mongoReady ? 'OK' : 'UNAVAILABLE' }
   });
 });
 
@@ -233,38 +269,12 @@ app.use(notFound);
 // Global error handler
 app.use(errorHandler);
 
-// Graceful shutdown
-process.on('SIGTERM', () => {
-  console.log('SIGTERM received. Shutting down gracefully...');
-  server.close(() => {
-    console.log('Process terminated');
-    mongoose.connection.close();
-  });
-});
+// Graceful shutdown: one routine for SIGTERM/SIGINT and fatal errors (see
+// src/utils/shutdown.js), replacing the separate handlers that used to race
+// the one in config/database.js and had no timeout.
+registerShutdown({ server, io });
 
-process.on('SIGINT', () => {
-  console.log('SIGINT received. Shutting down gracefully...');
-  server.close(() => {
-    console.log('Process terminated');
-    mongoose.connection.close();
-  });
-});
-
-// Handle unhandled promise rejections
-process.on('unhandledRejection', (err, promise) => {
-  console.log(`Unhandled Rejection: ${err.message}`);
-  server.close(() => {
-    process.exit(1);
-  });
-});
-
-// Handle uncaught exceptions
-process.on('uncaughtException', (err) => {
-  console.log(`Uncaught Exception: ${err.message}`);
-  process.exit(1);
-});
-
-const PORT = process.env.PORT || 3001;
+const PORT = process.env.PORT || 5000;
 
 server.listen(PORT, () => {
   console.log(`

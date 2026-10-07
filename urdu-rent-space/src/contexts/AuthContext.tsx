@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { authApi, userApi } from '@/lib/api';
+import { getConfig } from '@/lib/runtimeConfig';
 
 interface User {
   _id: string;
@@ -62,7 +63,7 @@ export class ApiError extends Error {
 const extractErrorMessage = (data: any, fallback: string) => data?.error?.message || data?.message || fallback;
 const extractErrorDetails = (data: any): Record<string, string[]> | undefined => data?.error?.details;
 
-const API_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1';
+const API_URL = getConfig('API_BASE_URL');
 
 // Render's free tier sleeps after inactivity and can take up to ~60s to wake on
 // the next request, so requests need a generous timeout instead of hanging forever.

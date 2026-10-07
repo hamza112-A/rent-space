@@ -22,13 +22,6 @@ const connectDB = async (attempt = 1) => {
       console.log('📴 Mongoose disconnected from MongoDB');
     });
 
-    // Handle application termination
-    process.on('SIGINT', async () => {
-      await mongoose.connection.close();
-      console.log('🔌 MongoDB connection closed through app termination');
-      process.exit(0);
-    });
-
   } catch (error) {
     console.error(`❌ Database connection failed (attempt ${attempt}/${MAX_RETRIES}):`, error.message);
 

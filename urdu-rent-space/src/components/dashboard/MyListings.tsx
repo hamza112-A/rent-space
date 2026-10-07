@@ -51,8 +51,9 @@ import {
 } from 'lucide-react';
 import { listingApi, subscriptionApi } from '@/lib/api';
 import { toast } from 'sonner';
+import { getConfig } from '@/lib/runtimeConfig';
 
-const stripePromise = loadStripe(import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY || 'pk_test_placeholder');
+const stripePromise = loadStripe(getConfig('STRIPE_PUBLISHABLE_KEY') || 'pk_test_placeholder');
 
 // Mirrors FEATURED_BOOST in the backend's config/subscriptionPlans.js — used
 // for display copy only; the actual charge always comes from the server's

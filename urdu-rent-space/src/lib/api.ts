@@ -1,7 +1,8 @@
 import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig } from 'axios';
+import { getConfig } from './runtimeConfig';
 
-// API base URL from environment
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1';
+// API base URL from runtime config (falls back to build-time env, then '/api/v1')
+const API_BASE_URL = getConfig('API_BASE_URL');
 
 // Create axios instance with default config
 const api: AxiosInstance = axios.create({

@@ -33,8 +33,9 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import EmptyState from '@/components/common/EmptyState';
+import { getConfig } from '@/lib/runtimeConfig';
 
-const stripePromise = loadStripe(import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY || 'pk_test_placeholder');
+const stripePromise = loadStripe(getConfig('STRIPE_PUBLISHABLE_KEY') || 'pk_test_placeholder');
 
 interface Plan {
   id: string;

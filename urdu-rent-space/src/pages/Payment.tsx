@@ -9,8 +9,9 @@ import { useLanguage } from '@/contexts/LanguageContext';
 import { paymentApi } from '@/lib/api';
 import { toast } from 'sonner';
 import { CreditCard, Lock, AlertCircle } from 'lucide-react';
+import { getConfig } from '@/lib/runtimeConfig';
 
-const stripePromise = loadStripe(import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY || 'pk_test_placeholder');
+const stripePromise = loadStripe(getConfig('STRIPE_PUBLISHABLE_KEY') || 'pk_test_placeholder');
 
 const CheckoutForm: React.FC<{ amount: number; bookingId?: string }> = ({ amount, bookingId }) => {
   const stripe = useStripe();

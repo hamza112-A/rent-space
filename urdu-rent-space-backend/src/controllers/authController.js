@@ -10,6 +10,12 @@ const { generateOTP } = require('../utils/otpGenerator');
 const { validateInput } = require('../utils/validation');
 const asyncHandler = require('../middleware/asyncHandler');
 const ErrorResponse = require('../utils/errorResponse');
+const {
+  cookieOptions,
+  ACCESS_TOKEN_MAX_AGE_MS,
+  REFRESH_TOKEN_MAX_AGE_MS,
+  CLEAR_COOKIE_MAX_AGE_MS
+} = require('../utils/cookieOptions');
 
 // @desc    Register user
 // @route   POST /api/v1/auth/register
@@ -167,23 +173,8 @@ const login = asyncHandler(async (req, res, next) => {
   await user.save({ validateBeforeSave: false });
 
   // Cookie options
-  const isProduction = process.env.NODE_ENV === 'production';
-  
-  const accessTokenOptions = {
-    expires: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
-    httpOnly: true,
-    secure: isProduction,
-    sameSite: isProduction ? 'none' : 'lax',
-    path: '/'
-  };
-
-  const refreshTokenOptions = {
-    expires: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), // 30 days
-    httpOnly: true,
-    secure: isProduction,
-    sameSite: isProduction ? 'none' : 'lax',
-    path: '/'
-  };
+  const accessTokenOptions = cookieOptions(ACCESS_TOKEN_MAX_AGE_MS);
+  const refreshTokenOptions = cookieOptions(REFRESH_TOKEN_MAX_AGE_MS);
 
   // Set tokens in HTTP-only cookies
   res.cookie('accessToken', accessToken, accessTokenOptions);
@@ -293,23 +284,8 @@ const verifyOTP = asyncHandler(async (req, res, next) => {
   );
 
   // Cookie options
-  const isProduction = process.env.NODE_ENV === 'production';
-  
-  const accessTokenOptions = {
-    expires: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-    httpOnly: true,
-    secure: isProduction,
-    sameSite: isProduction ? 'none' : 'lax',
-    path: '/'
-  };
-
-  const refreshTokenOptions = {
-    expires: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-    httpOnly: true,
-    secure: isProduction,
-    sameSite: isProduction ? 'none' : 'lax',
-    path: '/'
-  };
+  const accessTokenOptions = cookieOptions(ACCESS_TOKEN_MAX_AGE_MS);
+  const refreshTokenOptions = cookieOptions(REFRESH_TOKEN_MAX_AGE_MS);
 
   // Set tokens in HTTP-only cookies
   res.cookie('accessToken', accessToken, accessTokenOptions);
@@ -501,15 +477,7 @@ const refreshToken = asyncHandler(async (req, res, next) => {
     const accessToken = user.getSignedJwtToken();
 
     // Cookie options
-    const isProduction = process.env.NODE_ENV === 'production';
-    
-    const accessTokenOptions = {
-      expires: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? 'none' : 'lax',
-      path: '/'
-    };
+    const accessTokenOptions = cookieOptions(ACCESS_TOKEN_MAX_AGE_MS);
 
     // Set new access token in cookie
     res.cookie('accessToken', accessToken, accessTokenOptions);
@@ -542,17 +510,10 @@ const logout = asyncHandler(async (req, res, next) => {
   }
 
   // Clear both cookies
-  const isProduction = process.env.NODE_ENV === 'production';
-  const cookieOptions = {
-    expires: new Date(Date.now() + 10 * 1000),
-    httpOnly: true,
-    secure: isProduction,
-    sameSite: isProduction ? 'none' : 'lax',
-    path: '/'
-  };
+  const clearOptions = cookieOptions(CLEAR_COOKIE_MAX_AGE_MS);
 
-  res.cookie('accessToken', 'none', cookieOptions);
-  res.cookie('refreshToken', 'none', cookieOptions);
+  res.cookie('accessToken', 'none', clearOptions);
+  res.cookie('refreshToken', 'none', clearOptions);
 
   res.status(200).json({
     success: true,
@@ -780,17 +741,10 @@ const deleteAccount = asyncHandler(async (req, res, next) => {
   await User.findByIdAndDelete(req.user.id);
 
   // Clear cookies
-  const isProduction = process.env.NODE_ENV === 'production';
-  const cookieOptions = {
-    expires: new Date(Date.now() + 10 * 1000),
-    httpOnly: true,
-    secure: isProduction,
-    sameSite: isProduction ? 'none' : 'lax',
-    path: '/'
-  };
+  const clearOptions = cookieOptions(CLEAR_COOKIE_MAX_AGE_MS);
 
-  res.cookie('accessToken', 'none', cookieOptions);
-  res.cookie('refreshToken', 'none', cookieOptions);
+  res.cookie('accessToken', 'none', clearOptions);
+  res.cookie('refreshToken', 'none', clearOptions);
 
   res.status(200).json({
     success: true,
@@ -826,16 +780,9 @@ const deactivateAccount = asyncHandler(async (req, res, next) => {
   user.status = 'deactivated';
   await user.save({ validateBeforeSave: false });
 
-  const isProduction = process.env.NODE_ENV === 'production';
-  const cookieOptions = {
-    expires: new Date(Date.now() + 10 * 1000),
-    httpOnly: true,
-    secure: isProduction,
-    sameSite: isProduction ? 'none' : 'lax',
-    path: '/'
-  };
-  res.cookie('accessToken', 'none', cookieOptions);
-  res.cookie('refreshToken', 'none', cookieOptions);
+  const clearOptions = cookieOptions(CLEAR_COOKIE_MAX_AGE_MS);
+  res.cookie('accessToken', 'none', clearOptions);
+  res.cookie('refreshToken', 'none', clearOptions);
 
   res.status(200).json({
     success: true,
