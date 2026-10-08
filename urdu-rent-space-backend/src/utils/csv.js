@@ -9,7 +9,8 @@ const parseCsv = (text) => {
   const pushField = () => { row.push(field); field = ''; };
   const pushRow = () => { pushField(); rows.push(row); row = []; };
 
-  const normalized = text.replace(/^﻿/, '');
+  const BOM = String.fromCharCode(0xfeff);
+  const normalized = text.startsWith(BOM) ? text.slice(BOM.length) : text;
 
   for (let i = 0; i < normalized.length; i++) {
     const char = normalized[i];

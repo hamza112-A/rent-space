@@ -1,6 +1,5 @@
 const User = require('../models/User');
 const { uploadToCloudinary, deleteFromCloudinary } = require('../services/uploadService');
-const { sendEmail } = require('../services/emailService');
 const { validateInput } = require('../utils/validation');
 const asyncHandler = require('../middleware/asyncHandler');
 const ErrorResponse = require('../utils/errorResponse');

@@ -5,7 +5,6 @@ const asyncHandler = require('../middleware/asyncHandler');
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const User = require('../models/User');
-const Listing = require('../models/Listing');
 const Booking = require('../models/Booking');
 const mongoose = require('mongoose');
 const { upload } = require('../middleware/upload');
@@ -133,7 +132,7 @@ router.post('/', protect, asyncHandler(async (req, res) => {
 
   // If content is provided, also send a message
   if (content) {
-    const message = await Message.create({
+    await Message.create({
       conversation: conversation._id,
       sender: req.user._id,
       content

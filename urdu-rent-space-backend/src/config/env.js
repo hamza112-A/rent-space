@@ -62,8 +62,21 @@ const schema = Joi.object({
 
   MONGODB_URI: requiredInProduction,
 
-  JWT_SECRET: requiredInProduction.min(32),
-  JWT_REFRESH_SECRET: requiredInProduction.min(32).invalid(Joi.ref('JWT_SECRET')),
+  // The >=32-chars shape requirement only applies when the secret is
+  // actually required (production) — a short dev-only secret shouldn't
+  // block local development the way it would in prod.
+  JWT_SECRET: Joi.string().when('$isProduction', {
+    is: true,
+    then: Joi.string().min(32).required(),
+    otherwise: Joi.string().optional().allow('')
+  }),
+  JWT_REFRESH_SECRET: Joi.string()
+    .when('$isProduction', {
+      is: true,
+      then: Joi.string().min(32).required(),
+      otherwise: Joi.string().optional().allow('')
+    })
+    .invalid(Joi.ref('JWT_SECRET')),
   JWT_EXPIRES_IN: Joi.string().default('7d'),
   JWT_REFRESH_EXPIRES_IN: Joi.string().default('30d'),
 

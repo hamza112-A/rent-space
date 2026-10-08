@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { protect, borrowerOnly, ownerOnly } = require('../middleware/auth');
+const { protect, borrowerOnly } = require('../middleware/auth');
 const Booking = require('../models/Booking');
 const Listing = require('../models/Listing');
 const User = require('../models/User');

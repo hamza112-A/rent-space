@@ -5,7 +5,6 @@ const Listing = require('../models/Listing');
 const Payment = require('../models/Payment');
 const asyncHandler = require('../middleware/asyncHandler');
 const ErrorResponse = require('../utils/errorResponse');
-const mongoose = require('mongoose');
 const config = require('../config/env');
 const stripe = require('stripe')(config.STRIPE_SECRET_KEY);
 const { uploadToCloudinary } = require('../services/uploadService');
@@ -102,9 +101,7 @@ exports.createDispute = asyncHandler(async (req, res, next) => {
     { path: 'listing', select: 'title images' }
   ]);
 
-  // Notify super admin about new dispute
-  const superAdmins = await User.find({ isSuperAdmin: true });
-  // TODO: Send notification/email to super admins
+  // TODO: Notify super admins (User.find({ isSuperAdmin: true })) about new dispute
 
   res.status(201).json({
     success: true,

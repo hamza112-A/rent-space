@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { protect, superAdminOnly, adminOnly, requireAdminRole } = require('../middleware/auth');
+const { protect, adminOnly, requireAdminRole } = require('../middleware/auth');
 const User = require('../models/User');
 const Listing = require('../models/Listing');
 const Booking = require('../models/Booking');
