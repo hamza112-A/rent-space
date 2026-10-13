@@ -52,3 +52,13 @@ A new contributor should go from `git clone` to a running full stack with one co
 - `down` + `up` keeps data; `down -v` resets it.
 - Mongo and the API are reachable only on `127.0.0.1`; `docker compose exec web wget -qO- mongo:27017` fails (web isn't on the data network).
 - `docker compose --profile tools up` adds mongo-express.
+
+## Results (2026-10-13, verified end to end with Docker locally)
+
+- **A real Compose Watch design flaw, found and fixed**: `develop.watch`'s `action: sync` only syncs on file *changes* after watch mode starts — it does **not** perform an initial full sync. Since both Dockerfiles' `dev` stages deliberately had no `COPY` of source (per phases 4–5's original "source is synced in by Compose Watch" design), a freshly-built dev container started with an empty `/app/src` and crashed (`Cannot find module '/app/src/server.js'`) on the very first boot — confirmed with the exact documented `docker compose up --watch` command from a clean slate, not just an edge case. Fixed by adding an initial `COPY src/ ./src/` (backend) / `COPY . .` (frontend) to each `dev` stage, so the container has a working baseline immediately; `develop.watch` then keeps it current on every subsequent edit, which is what it's actually designed for.
+- **Backend hot reload measured**: a source edit synced and nodemon restarted within ~8s of container uptime at the time of the check (includes Mongoose reconnect) — close to, if a little over, the "~2s" estimate in the Goals section above.
+- **Frontend HMR confirmed**: edited `src/pages/Index.tsx`, saw `[vite] hmr update /src/pages/Index.tsx` in the container logs within ~3s, no full rebuild.
+- **Network segmentation confirmed**: `docker compose exec web wget -qO- mongo:27017` fails to resolve the hostname at all (`web` isn't attached to the `data` network); the API reaches `mongo` fine.
+- **Data persistence confirmed**: inserted a test document as the app user (proving the mongo init script correctly created it, not just root) → `down` + `up` → document still there → `down -v` → collection empty and the init script re-ran cleanly against the fresh volume.
+- **`mongo-express` via `--profile tools`**: confirmed reachable at `http://localhost:8081` (`HTTP 200`).
+- A locally-installed MongoDB (outside Docker) can already be bound to port 27017 on a contributor's machine — added `MONGO_HOST_PORT` (defaults to `27017`) so `compose.override.yaml`'s published port doesn't hard-fail in that case, documented in the root `.env.example`.

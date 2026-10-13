@@ -131,7 +131,7 @@ Phases 1–6 need no decisions from the table above except the database version;
 - [x] Phase 3: Quality & dependency baseline
 - [x] Phase 4: Backend image
 - [x] Phase 5: Frontend image
-- [ ] Phase 6: Compose — local dev
+- [x] Phase 6: Compose — local dev
 - [ ] Phase 7: Compose — production
 - [ ] Phase 8: CI/CD
 - [ ] Phase 9: Operations

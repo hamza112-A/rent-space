@@ -10,12 +10,16 @@ COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --omit=dev
 
-# ---- dev: all deps + nodemon; source is synced in by Compose Watch (phase 6) ----
+# ---- dev: all deps + nodemon. Compose Watch (phase 6) only syncs on
+# subsequent file *changes*, not an initial sync — the COPY below gives the
+# container a working baseline the first time it starts. ----
 FROM base AS dev
 ENV NODE_ENV=development
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
     npm ci
+COPY src/ ./src/
+COPY scripts/ ./scripts/
 CMD ["npx", "nodemon", "src/server.js"]
 
 # ---- runtime: final production image ----

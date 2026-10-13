@@ -1,0 +1,33 @@
+name: rent-space
+
+# Environment-agnostic base: images only, no build sections (the production
+# server never needs source). Dev adds build/ports/watch via
+# compose.override.yaml (auto-loaded); prod adds hardening via
+# compose.prod.yaml (phase 7).
+services:
+  api:
+    image: ghcr.io/hamza112-a/rent-space-api:${TAG:-local}
+    # Overrides the image's baked-in liveness HEALTHCHECK with readiness —
+    # this is what `depends_on: condition: service_healthy` below (web) and
+    # zero-downtime rollouts (phase 7) actually need to wait on.
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5000/health/ready"]
+      interval: 15s
+      timeout: 3s
+      start_period: 30s
+      retries: 3
+    networks:
+      - app
+      - data
+
+  web:
+    image: ghcr.io/hamza112-a/rent-space-web:${TAG:-local}
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - app
+
+networks:
+  app:
+  data:

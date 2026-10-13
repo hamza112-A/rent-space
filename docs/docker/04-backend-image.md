@@ -26,7 +26,7 @@ The API image is the core artifact: it runs in local dev, the CI smoke test, and
 2. **Dockerfile**, `# syntax=docker/dockerfile:1.7`:
    - `ARG NODE_VERSION=22` → `FROM node:${NODE_VERSION}-alpine AS base`; `WORKDIR /app`.
    - `deps`: copy `package*.json`; `RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev`.
-   - `dev`: from `base`; `ENV NODE_ENV=development`; `npm ci` (all deps); `CMD ["npx","nodemon","src/server.js"]` — source is synced in by Compose Watch (phase 6).
+   - `dev`: from `base`; `ENV NODE_ENV=development`; `npm ci` (all deps); `COPY src/ scripts/` for a working initial baseline (Compose Watch's `sync` only syncs on *changes*, not an initial sync — see phase 6 Results); `CMD ["npx","nodemon","src/server.js"]`.
    - `runtime`: from `base`; `ENV NODE_ENV=production`; `RUN apk add --no-cache tini`; `COPY --from=deps --chown=node:node /app/node_modules ./node_modules`; copy `package*.json`, `src/`, `scripts/` with `--chown=node:node`; `USER node`; `EXPOSE 5000`; `ENTRYPOINT ["/sbin/tini","--"]`; `CMD ["node","src/server.js"]`.
    - `HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 CMD wget -qO- http://127.0.0.1:5000/health/live || exit 1` (busybox `wget`; liveness, not readiness, so a Mongo blip doesn't mark the container unhealthy — compose uses readiness for startup ordering).
    - Build args `APP_VERSION`, `GIT_SHA`, `BUILD_DATE` → `ENV APP_VERSION` and OCI labels (`org.opencontainers.image.{title,source,revision,created,version}`).

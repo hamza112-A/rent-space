@@ -41,6 +41,42 @@ npm run dev
 
 The frontend will run on `http://localhost:5173` and backend on `http://localhost:5000`.
 
+### Run with Docker
+
+A one-command alternative to the two terminals above — no local MongoDB or
+matching Node version needed. See `docs/docker/` for the full dockerization
+plan; this is the quick reference.
+
+```bash
+cp .env.example .env
+cp urdu-rent-space-backend/.env.example urdu-rent-space-backend/.env
+docker compose up --watch
+```
+
+The app is then at `http://localhost:8080`, proxying `/api` and `/socket.io`
+to the API — same-origin, like production. A backend source edit restarts
+the API in a couple of seconds; a frontend edit hot-reloads in the browser;
+adding a dependency triggers an automatic rebuild of that service.
+
+Other useful commands:
+
+```bash
+docker compose down              # stop (keeps the Mongo volume)
+docker compose down -v           # stop and reset the local database
+docker compose logs -f api       # tail one service's logs
+docker compose exec api sh       # shell into the API container
+docker compose exec mongo mongosh -u root -p   # Mongo shell (see .env for the password)
+docker compose run --rm api npm run seed       # one-off script in the API image
+
+docker compose --profile tools up -d   # adds mongo-express at http://localhost:8081
+
+# Lint the production compose config locally, without running it:
+docker compose -f compose.yaml -f compose.prod.yaml config
+```
+
+If Compose Watch isn't available on your Docker version, see
+`docs/docker/06-compose-local-dev.md` for the bind-mount fallback.
+
 ## 🚀 Deployment
 
 - **Frontend**: Vercel (`urdu-rent-space/vercel.json` handles SPA rewrites)

@@ -16,9 +16,12 @@ FROM deps AS build
 COPY . .
 RUN npm run build
 
-# ---- dev: Vite dev server; source is synced in by Compose Watch (phase 6) ----
+# ---- dev: Vite dev server. Compose Watch (phase 6) only syncs on
+# subsequent file *changes*, not an initial sync — the COPY below gives the
+# container a working baseline the first time it starts. ----
 FROM deps AS dev
 ENV NODE_ENV=development
+COPY . .
 CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "8080"]
 
 # ---- runtime: static files served by hardened, read-only nginx ----

@@ -1,0 +1,101 @@
+# Auto-loaded by `docker compose` only when no -f flag is given (i.e. local
+# dev). Adds local builds, host ports, hot reload, and the local Mongo that
+# compose.yaml deliberately doesn't know about.
+services:
+  api:
+    build:
+      context: ./urdu-rent-space-backend
+      target: dev
+    env_file: urdu-rent-space-backend/.env
+    environment:
+      MONGODB_URI: mongodb://${MONGO_APP_USER:-rentspace}:${MONGO_APP_PASSWORD:-rentspace}@mongo:27017/${MONGO_DB:-rent-space}?authSource=${MONGO_DB:-rent-space}
+      NODE_ENV: development
+    depends_on:
+      mongo:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5000:5000"
+    develop:
+      watch:
+        - action: sync
+          path: ./urdu-rent-space-backend/src
+          target: /app/src
+        - action: rebuild
+          path: ./urdu-rent-space-backend/package.json
+        - action: rebuild
+          path: ./urdu-rent-space-backend/package-lock.json
+
+  web:
+    build:
+      context: ./urdu-rent-space
+      target: dev
+    environment:
+      VITE_DEV_PROXY_TARGET: http://api:5000
+    ports:
+      - "127.0.0.1:8080:8080"
+    develop:
+      watch:
+        - action: sync
+          path: ./urdu-rent-space/src
+          target: /app/src
+        - action: sync
+          path: ./urdu-rent-space/public
+          target: /app/public
+        - action: sync
+          path: ./urdu-rent-space/index.html
+          target: /app/index.html
+        - action: rebuild
+          path: ./urdu-rent-space/package.json
+        - action: rebuild
+          path: ./urdu-rent-space/package-lock.json
+        - action: rebuild
+          path: ./urdu-rent-space/vite.config.ts
+
+  mongo:
+    image: mongo:7
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-devpassword}
+      MONGO_DB: ${MONGO_DB:-rent-space}
+      MONGO_APP_USER: ${MONGO_APP_USER:-rentspace}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:-rentspace}
+    volumes:
+      - mongo-data:/data/db
+      - ./docker/mongo/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+    # Published for Compass/mongosh from the host. Dev only — Docker can't
+    # publish a port from a container attached solely to an internal network,
+    # and prod (phase 7) keeps this network internal. Overridable in case a
+    # locally-installed MongoDB is already using 27017.
+    ports:
+      - "127.0.0.1:${MONGO_HOST_PORT:-27017}:27017"
+    networks:
+      - data
+
+  mongo-express:
+    image: mongo-express:1-20-alpine3.19
+    profiles: [tools]
+    environment:
+      ME_CONFIG_MONGODB_URL: mongodb://${MONGO_ROOT_USER:-root}:${MONGO_ROOT_PASSWORD:-devpassword}@mongo:27017/
+      ME_CONFIG_BASICAUTH: "false"
+    ports:
+      - "127.0.0.1:8081:8081"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks:
+      - data
+
+networks:
+  # Dev wants host access to Mongo (Compass) in addition to container access,
+  # which an internal network can't provide. Prod (phase 7) sets this true.
+  data:
+    internal: false
+
+volumes:
+  mongo-data:
