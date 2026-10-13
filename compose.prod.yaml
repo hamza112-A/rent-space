@@ -1,0 +1,97 @@
+# Production overlay for the Oracle Cloud VM: `docker compose -f compose.yaml
+# -f compose.prod.yaml up -d`. Pulls pre-built arm64 images from GHCR — this
+# host never builds. See docs/docker/runbooks/server-setup.md for the
+# one-time VM provisioning this depends on.
+services:
+  edge:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    environment:
+      PROD_HOSTNAME: ${PROD_HOSTNAME:-rentspace.duckdns.org}
+    cap_drop: [ALL]
+    # Caddy binds 80/443 as a non-root process inside the image; needs this
+    # back after cap_drop: ALL.
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    networks:
+      - edge
+
+  web:
+    read_only: true
+    tmpfs:
+      - /tmp:uid=101,gid=101
+    environment:
+      APP_STRIPE_PUBLISHABLE_KEY: ${APP_STRIPE_PUBLISHABLE_KEY}
+      NGINX_ENTRYPOINT_LOCAL_RESOLVERS: "1"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    networks:
+      - edge
+      - app
+
+  api:
+    env_file: /etc/rent-space/${STACK:-prod}/api.env
+    environment:
+      TRUST_PROXY_HOPS: "2"
+      COOKIE_SAMESITE: lax
+      COOKIE_SECURE: "true"
+    read_only: true
+    tmpfs:
+      - /tmp
+    # Above the app's own 10s SHUTDOWN_TIMEOUT_MS so a slow-but-successful
+    # graceful shutdown never gets SIGKILLed by Docker first.
+    stop_grace_period: 15s
+    # From the phase 4 synthetic concurrent-upload measurement (peak RSS
+    # 349MB for the sharp sub-case alone) plus headroom — 12GB tenancy-wide
+    # means this is a safety limit, not a scarcity constraint.
+    deploy:
+      resources:
+        limits:
+          memory: 1.5G
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    networks:
+      - app
+      - data
+
+networks:
+  edge:
+  # Atlas is reached over `app`'s outbound route; `data` stays internal —
+  # it only matters for the optional self-hosted-Mongo profile, which this
+  # host doesn't need since Atlas M0 is free.
+  data:
+    internal: true
+
+volumes:
+  caddy-data:
+  caddy-config:

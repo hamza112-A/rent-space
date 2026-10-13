@@ -60,6 +60,34 @@ This phase turns the base `compose.yaml` into a production deployment on the use
 - New: `compose.prod.yaml`, `docker/caddy/Caddyfile`, `docs/docker/runbooks/server-setup.md`
 - After cutover: remove `.github/workflows/keep-alive.yml`, `urdu-rent-space/vercel.json`
 
+## Results (2026-10-13)
+
+What's been written and verified **locally, without a real server** — the
+rest of this phase genuinely cannot be done or verified without your own
+Oracle Cloud account and SSH access to a host that doesn't exist yet:
+
+- `compose.prod.yaml`, `docker/caddy/Caddyfile`, and
+  `docs/docker/runbooks/server-setup.md` are written, matching every bullet
+  in the Steps section above.
+- `docker compose -f compose.yaml -f compose.prod.yaml config` validated
+  clean (no warnings) using a scratch substitute for the server-only
+  `/etc/rent-space/${STACK:-prod}/api.env` path (which correctly doesn't
+  exist on a dev machine). All of networks (`edge`, `app`, `data: internal
+  true`), volumes (`caddy-data`, `caddy-config`), resource limits, and
+  `cap_drop`/`cap_add` resolve exactly as the Steps section describes.
+- The Caddyfile validated clean with `caddy validate` (via the `caddy:2-alpine`
+  image's own CLI) — one formatting warning fixed with `caddy fmt --overwrite`.
+
+**Not done, and not verifiable until you provision the server**: the VM
+itself, the reserved IP, both firewall layers, DuckDNS records, Docker/
+`docker rollout` installation, the `deploy` user, GHCR login, and every
+acceptance criterion below that depends on them (TLS, the external port
+scan, read-only/capability checks on *running* containers, the zero-
+failed-requests deploy test, cookie/webhook/email behavior against real
+traffic, and the week-long idle-reclamation check). `server-setup.md`
+walks through all of it — once you've run it and brought the stack up,
+re-run the acceptance checks below for real.
+
 ## Acceptance Criteria
 
 - `docker compose -f compose.yaml -f compose.prod.yaml config` validates with no warnings.
