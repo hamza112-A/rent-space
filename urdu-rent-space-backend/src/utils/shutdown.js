@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const logger = require('./logger');
 
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10000;
 // mongoose.connection.close() won't abandon an in-flight connection attempt
@@ -31,10 +32,10 @@ const registerShutdown = ({ server, io }) => {
     if (shuttingDown) return;
     shuttingDown = true;
 
-    console.log(`${signal} received. Shutting down gracefully...`);
+    logger.info(`${signal} received. Shutting down gracefully...`);
 
     const forceExitTimer = setTimeout(() => {
-      console.error(`Shutdown did not complete within ${timeoutMs}ms; forcing exit.`);
+      logger.error(`Shutdown did not complete within ${timeoutMs}ms; forcing exit.`);
       process.exit(1);
     }, timeoutMs);
 
@@ -44,10 +45,10 @@ const registerShutdown = ({ server, io }) => {
       try {
         await closeMongoWithTimeout();
       } catch (err) {
-        console.error('Error closing MongoDB connection during shutdown:', err.message);
+        logger.error({ err: err.message }, 'Error closing MongoDB connection during shutdown');
       } finally {
         clearTimeout(forceExitTimer);
-        console.log('Process terminated');
+        logger.info('Process terminated');
         process.exit(exitCode);
       }
     });
@@ -57,12 +58,12 @@ const registerShutdown = ({ server, io }) => {
   process.on('SIGINT', () => shutdown('SIGINT', 0));
 
   process.on('unhandledRejection', (err) => {
-    console.error('Unhandled Rejection:', err);
+    logger.error({ err }, 'Unhandled Rejection');
     shutdown('unhandledRejection', 1);
   });
 
   process.on('uncaughtException', (err) => {
-    console.error('Uncaught Exception:', err);
+    logger.error({ err }, 'Uncaught Exception');
     shutdown('uncaughtException', 1);
   });
 };

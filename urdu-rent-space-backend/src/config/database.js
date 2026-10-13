@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const logger = require('../utils/logger');
 
 const MAX_RETRIES = 5;
 const RETRY_DELAY_MS = 5000;
@@ -12,21 +13,21 @@ const connectDB = async (attempt = 1) => {
       socketTimeoutMS: 45000,
     });
 
-    console.log(`✅ MongoDB Connected: ${conn.connection.host}`);
+    logger.info(`MongoDB Connected: ${conn.connection.host}`);
 
     mongoose.connection.on('error', (err) => {
-      console.error('❌ Mongoose connection error:', err);
+      logger.error({ err }, 'Mongoose connection error');
     });
 
     mongoose.connection.on('disconnected', () => {
-      console.log('📴 Mongoose disconnected from MongoDB');
+      logger.warn('Mongoose disconnected from MongoDB');
     });
 
   } catch (error) {
-    console.error(`❌ Database connection failed (attempt ${attempt}/${MAX_RETRIES}):`, error.message);
+    logger.error({ err: error.message, attempt, maxRetries: MAX_RETRIES }, 'Database connection failed');
 
     if (attempt >= MAX_RETRIES) {
-      console.error('❌ Giving up after max retries. Exiting so the process can be restarted.');
+      logger.error('Giving up after max retries. Exiting so the process can be restarted.');
       process.exit(1);
     }
 

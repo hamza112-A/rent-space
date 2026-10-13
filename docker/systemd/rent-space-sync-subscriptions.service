@@ -1,0 +1,12 @@
+[Unit]
+Description=Sync subscription status from Stripe (rent-space)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=deploy
+WorkingDirectory=/home/deploy/rent-space
+ExecStart=/usr/bin/docker compose -p rent-space -f compose.yaml -f compose.prod.yaml run --rm --no-deps api node scripts/syncSubscriptions.js
+ExecStartPost=-/bin/sh -c '[ -n "$HEALTHCHECKS_PING_URL_SYNC_SUBSCRIPTIONS" ] && curl -fsS -m 10 --retry 3 "$HEALTHCHECKS_PING_URL_SYNC_SUBSCRIPTIONS" || true'
+EnvironmentFile=-/etc/rent-space/ops.env

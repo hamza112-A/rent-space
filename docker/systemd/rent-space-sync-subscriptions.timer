@@ -1,0 +1,9 @@
+[Unit]
+Description=Every-6-hours timer for rent-space-sync-subscriptions.service
+
+[Timer]
+OnCalendar=*-*-* 00/6:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=Expire listings past their subscription-plan deadline (rent-space)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=deploy
+WorkingDirectory=/home/deploy/rent-space
+ExecStart=/usr/bin/docker compose -p rent-space -f compose.yaml -f compose.prod.yaml run --rm --no-deps api node scripts/expireListings.js
+# Heartbeat on success only — a missing/misconfigured monitor must never
+# fail the job itself, hence the leading '-'. See docs/docker/
+# runbooks/deploy.md for where HEALTHCHECKS_PING_URL_EXPIRE_LISTINGS comes from.
+ExecStartPost=-/bin/sh -c '[ -n "$HEALTHCHECKS_PING_URL_EXPIRE_LISTINGS" ] && curl -fsS -m 10 --retry 3 "$HEALTHCHECKS_PING_URL_EXPIRE_LISTINGS" || true'
+EnvironmentFile=-/etc/rent-space/ops.env

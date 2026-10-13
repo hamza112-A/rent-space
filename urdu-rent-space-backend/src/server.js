@@ -1,6 +1,7 @@
 const { app, server, io, config } = require('./app');
 const connectDB = require('./config/database');
 const { registerShutdown } = require('./utils/shutdown');
+const logger = require('./utils/logger');
 
 // Connect to MongoDB
 connectDB();
@@ -13,13 +14,15 @@ registerShutdown({ server, io });
 const PORT = config.PORT;
 
 server.listen(PORT, () => {
-  console.log(`
-🚀 Server running in ${config.NODE_ENV} mode
-📡 Port: ${PORT}
-🌐 API: http://localhost:${PORT}/api/${config.API_VERSION}
-📊 Health: http://localhost:${PORT}/health
-🔗 Frontend: ${config.FRONTEND_URL || 'http://localhost:3000'}
-  `);
+  logger.info(
+    {
+      port: PORT,
+      env: config.NODE_ENV,
+      apiBase: `/api/${config.API_VERSION}`,
+      frontendUrl: config.FRONTEND_URL || 'http://localhost:3000'
+    },
+    'Server running'
+  );
 });
 
 module.exports = { app, server, io };

@@ -1,0 +1,13 @@
+[Unit]
+Description=Encrypted off-site Mongo backup (rent-space)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=deploy
+WorkingDirectory=/home/deploy/rent-space
+EnvironmentFile=/etc/rent-space/backup.env
+EnvironmentFile=-/etc/rent-space/ops.env
+ExecStart=/home/deploy/rent-space/docker/backup/backup.sh
+ExecStartPost=-/bin/sh -c '[ -n "$HEALTHCHECKS_PING_URL_BACKUP" ] && curl -fsS -m 10 --retry 3 "$HEALTHCHECKS_PING_URL_BACKUP" || true'

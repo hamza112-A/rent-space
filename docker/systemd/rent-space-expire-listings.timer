@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly timer for rent-space-expire-listings.service
+
+[Timer]
+OnCalendar=hourly
+# Missed runs (e.g. the host was down) execute once at next boot instead of
+# being silently skipped.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

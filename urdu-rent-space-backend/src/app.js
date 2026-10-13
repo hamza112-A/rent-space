@@ -3,7 +3,8 @@ const mongoose = require('mongoose');
 const cors = require('cors');
 const helmet = require('helmet');
 const compression = require('compression');
-const morgan = require('morgan');
+const pinoHttp = require('pino-http');
+const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 const mongoSanitize = require('express-mongo-sanitize');
 const xss = require('xss-clean');
@@ -27,6 +28,7 @@ const Payment = require('./models/Payment');
 const stripe = require('stripe')(config.STRIPE_SECRET_KEY);
 const { isShuttingDown } = require('./utils/shutdown');
 const { version: packageVersion } = require('../package.json');
+const logger = require('./utils/logger');
 
 // Import routes
 const authRoutes = require('./routes/authRoutes');
@@ -86,7 +88,7 @@ app.post(`${API_PREFIX}/payments/webhook`, express.raw({ type: 'application/json
   const sig = req.headers['stripe-signature'];
 
   if (!config.STRIPE_WEBHOOK_SECRET) {
-    console.error('STRIPE_WEBHOOK_SECRET is not configured; rejecting webhook request.');
+    req.log.error('STRIPE_WEBHOOK_SECRET is not configured; rejecting webhook request.');
     return res.status(500).send('Webhook not configured');
   }
 
@@ -94,7 +96,7 @@ app.post(`${API_PREFIX}/payments/webhook`, express.raw({ type: 'application/json
   try {
     event = stripe.webhooks.constructEvent(req.body, sig, config.STRIPE_WEBHOOK_SECRET);
   } catch (err) {
-    console.error('Webhook signature verification failed:', err.message);
+    req.log.warn({ err: err.message }, 'Webhook signature verification failed');
     return res.status(400).send(`Webhook Error: ${err.message}`);
   }
 
@@ -128,7 +130,7 @@ app.post(`${API_PREFIX}/payments/webhook`, express.raw({ type: 'application/json
       break;
     }
     default:
-      console.log(`Unhandled Stripe event type ${event.type}`);
+      req.log.info({ eventType: event.type }, 'Unhandled Stripe event type');
   }
 
   res.json({ received: true });
@@ -187,12 +189,19 @@ app.use(cookieParser());
 // Compression middleware
 app.use(compression());
 
-// Logging middleware
-if (config.NODE_ENV === 'development') {
-  app.use(morgan('dev'));
-} else {
-  app.use(morgan('combined'));
-}
+// Structured JSON request logging — reuses nginx's X-Request-ID (phase 5)
+// as this request's ID when present, so a request can be traced end to
+// end across both access logs.
+app.use(pinoHttp({
+  logger,
+  genReqId: (req, res) => {
+    const existing = req.headers['x-request-id'];
+    if (existing) return existing;
+    const id = crypto.randomUUID();
+    res.setHeader('X-Request-ID', id);
+    return id;
+  }
+}));
 
 // Data sanitization against NoSQL query injection
 app.use(mongoSanitize());
