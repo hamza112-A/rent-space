@@ -1,0 +1,48 @@
+# syntax=docker/dockerfile:1.7
+ARG NODE_VERSION=22
+
+FROM node:${NODE_VERSION}-alpine AS base
+WORKDIR /app
+
+# ---- deps: full node_modules (devDependencies are needed to build) ----
+FROM base AS deps
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci
+
+# ---- build: static SPA bundle. No secrets or environment-specific URLs as
+# build args — the bundle is environment-agnostic (phase 1's runtime config). ----
+FROM deps AS build
+COPY . .
+RUN npm run build
+
+# ---- dev: Vite dev server; source is synced in by Compose Watch (phase 6) ----
+FROM deps AS dev
+ENV NODE_ENV=development
+CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "8080"]
+
+# ---- runtime: static files served by hardened, read-only nginx ----
+FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
+
+# Defaults so a plain `docker run` without -e still works; override
+# API_UPSTREAM per environment (e.g. compose sets it to the api service name).
+ENV API_UPSTREAM=api:5000 \
+    NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 \
+    NGINX_ENVSUBST_OUTPUT_DIR=/tmp/conf.d
+
+COPY --from=build /app/dist /usr/share/nginx/html
+
+# The stock default.conf would otherwise be included alongside our template
+# output and conflict with it (both listen on 8080).
+RUN rm -f /etc/nginx/conf.d/default.conf
+
+COPY docker/nginx.conf /etc/nginx/nginx.conf
+COPY docker/snippets/security-headers.conf /etc/nginx/snippets/security-headers.conf
+COPY docker/templates/default.conf.template /etc/nginx/templates/default.conf.template
+COPY docker/entrypoint.d/05-prepare-tmp.sh /docker-entrypoint.d/05-prepare-tmp.sh
+COPY docker/entrypoint.d/40-runtime-config.sh /docker-entrypoint.d/40-runtime-config.sh
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
+    CMD ["wget", "-qO-", "http://127.0.0.1:8080/healthz"]

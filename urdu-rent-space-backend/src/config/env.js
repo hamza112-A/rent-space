@@ -58,7 +58,10 @@ const schema = Joi.object({
   NODE_ENV: Joi.string().valid('development', 'test', 'production').default('development'),
   PORT: Joi.number().default(5000),
   API_VERSION: Joi.string().default('v1'),
-  APP_VERSION: Joi.string().optional(),
+  // Empty, not just absent, when the image is built without the
+  // APP_VERSION build arg (ARG defaults to '' then ENV bakes that in) —
+  // must tolerate '' or every such image fails config validation at boot.
+  APP_VERSION: Joi.string().optional().allow(''),
 
   MONGODB_URI: requiredInProduction,
 
@@ -81,7 +84,7 @@ const schema = Joi.object({
   JWT_REFRESH_EXPIRES_IN: Joi.string().default('30d'),
 
   FRONTEND_URL: requiredInProduction,
-  ADMIN_FRONTEND_URL: Joi.string().optional(),
+  ADMIN_FRONTEND_URL: Joi.string().optional().allow(''),
   CORS_ORIGINS: Joi.string().optional().allow(''),
   CORS_ORIGIN_REGEX: Joi.string().optional().allow(''),
   COOKIE_SAMESITE: Joi.string().valid('lax', 'strict', 'none').optional(),
@@ -111,9 +114,9 @@ const schema = Joi.object({
   MAX_FILE_SIZE: Joi.number().default(10485760),
   MAX_FILES_PER_LISTING: Joi.number().default(10),
 
-  ADMIN_EMAIL: Joi.string().optional(),
-  ADMIN_PHONE: Joi.string().optional(),
-  SUPER_ADMIN_EMAIL: Joi.string().optional(),
+  ADMIN_EMAIL: Joi.string().optional().allow(''),
+  ADMIN_PHONE: Joi.string().optional().allow(''),
+  SUPER_ADMIN_EMAIL: Joi.string().optional().allow(''),
   SEED_ADMIN_PASSWORD: Joi.string().optional().allow('')
 })
   .unknown(true) // don't fail on unrelated vars (PATH, CI, etc.)

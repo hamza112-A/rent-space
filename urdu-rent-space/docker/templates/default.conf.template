@@ -1,0 +1,85 @@
+server {
+    listen 8080;
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # Re-resolves the api upstream on every request (not just at nginx start),
+    # so a replaced `api` container is picked up without reloading nginx —
+    # required for zero-downtime API deploys (phase 7). Populated by the base
+    # image's 15-local-resolvers.envsh when NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
+    # (set as a Dockerfile default).
+    resolver ${NGINX_LOCAL_RESOLVERS} valid=10s;
+    set $api_upstream ${API_UPSTREAM};
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok";
+    }
+
+    # Served from tmpfs (written at container start by
+    # docker/entrypoint.d/40-runtime-config.sh), overriding the empty
+    # dist/env.js copied in at build time.
+    location = /env.js {
+        include /etc/nginx/snippets/security-headers.conf;
+        alias /tmp/env.js;
+        add_header Cache-Control "no-store" always;
+    }
+
+    # try_files below internally redirects here for every normal page load
+    # (including `/` itself, via the `index` directive) — this is the
+    # location that actually matters for security headers, not `location /`.
+    location = /index.html {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-store" always;
+    }
+
+    location /assets/ {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+    }
+
+    # client_max_body_size here must be >= the API's own upload limit (A14:
+    # 10 files x 10MB = ~100MB per listing/dispute request) or nginx 413s
+    # before the request even reaches the API.
+    location /api/ {
+        include /etc/nginx/snippets/security-headers.conf;
+        proxy_pass http://$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Request-ID $request_id;
+        client_max_body_size 110m;
+        # Stream the upload straight to the API instead of buffering the
+        # full ~100MB into tmpfs RAM first.
+        proxy_request_buffering off;
+        proxy_read_timeout 120s;
+        # Only connection-level failures retry the other replica during a
+        # rollout (phase 7) — non-idempotent requests aren't retried by
+        # default, so this can't double-submit a payment.
+        proxy_next_upstream error timeout;
+    }
+
+    location /socket.io/ {
+        include /etc/nginx/snippets/security-headers.conf;
+        proxy_pass http://$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+    }
+
+    location / {
+        include /etc/nginx/snippets/security-headers.conf;
+        try_files $uri $uri/ /index.html;
+    }
+}
