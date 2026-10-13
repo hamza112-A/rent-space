@@ -135,4 +135,4 @@ Phases 1–6 need no decisions from the table above except the database version;
 - [~] Phase 7: Compose — production — config/runbook written & locally validated; actual server provisioning is a manual step for the repo owner (see phase 7's "Results")
 - [~] Phase 8: CI/CD — workflows written & locally validated (actionlint, a real compose.ci.yaml smoke-test run); GitHub-side secrets/environments/branch protection are a manual step (see phase 8's "Results")
 - [~] Phase 9: Operations — logging migration done & verified; systemd units/backup script/runbooks written & syntax-checked; actual deployment and third-party monitoring accounts are manual (see phase 9's "Results")
-- [ ] Phase 10: Verification & sign-off
+- [~] Phase 10: Verification & sign-off — every locally-verifiable check run for real (resilience, security, performance); server-dependent items tracked individually in the final sign-off checklist
