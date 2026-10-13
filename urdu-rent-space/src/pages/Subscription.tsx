@@ -23,7 +23,7 @@ import {
   CheckCircle2,
   Clock,
   Star,
-  Infinity,
+  Infinity as InfinityIcon,
 } from 'lucide-react';
 import {
   Dialog,
@@ -318,7 +318,7 @@ const Subscription: React.FC = () => {
                       <p className="text-muted-foreground">Listings</p>
                       <p className="font-medium">
                         {currentSubscription.maxListings === -1 ? (
-                          <span className="flex items-center gap-1"><Infinity className="w-4 h-4" /> Unlimited</span>
+                          <span className="flex items-center gap-1"><InfinityIcon className="w-4 h-4" /> Unlimited</span>
                         ) : (
                           `${currentSubscription.maxListings} max`
                         )}

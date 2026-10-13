@@ -22,12 +22,13 @@ API surface `uploadService.js` uses — see phase 3 commits).
 
 ## Frontend (`urdu-rent-space`)
 
-Re-run `npm audit --omit=dev --audit-level=high` after the phase 3 dependency
-work and update this section with whatever remains (expected: mostly
-build-time tooling like `vite`/`esbuild`/`postcss`, which doesn't ship in the
-served `dist/` bundle — Trivy can't see it either since no package metadata
-ships in the nginx image, which is why phase 8's CI gates frontend deps on
-`npm audit` rather than an image scan).
+After `npm audit fix` (brought 22 production findings down to 3):
+
+| Package chain | Severity | Why accepted | Review by |
+|---|---|---|---|
+| `braces` → `chokidar`/`micromatch`/`fast-glob` → `tailwindcss@3.x` → `tailwindcss-animate` | high | No fix available at all (not even a breaking one) while pinned to Tailwind v3. Build-time only — `chokidar`/`fast-glob` never ship in `dist/`, and Trivy can't see JS bundled into the nginx image anyway (no package metadata ships), which is why phase 8 gates this via `npm audit` instead. | 2026-01-15 (re-check when a Tailwind v4 migration is considered) |
+| `postcss-selector-parser` → `postcss-nested` (pulled in by `tailwindcss@3.x`) | moderate | Same as above: no fix while on Tailwind v3, build-time only. | 2026-01-15 |
+| `react-router` / `react-router-dom` (6.30.6, latest 6.x) | moderate | Two findings — an open-redirect via a backslash-prefixed path in `<Link>`/`useNavigate`, and an SSR-hydration constructor-injection issue that doesn't apply here (this is a client-only SPA, never server-rendered) — are fixed only in react-router v7, a major version with real routing-API changes across every page. This app never feeds a user-controlled value (query param, form field) into `<Link>`/`useNavigate` as a redirect target, so the open-redirect's practical exposure is low here. Upgrading needs a full browser regression pass across every route, which wasn't possible in this session (no browser automation tool available) — a real follow-up, not a dismissal. | 2026-01-15 |
 
 ## Known leaked credential (not a dependency, tracked here for visibility)
 

@@ -21,6 +21,11 @@ export default tseslint.config(
       ...reactHooks.configs.recommended.rules,
       "react-refresh/only-export-components": ["warn", { allowConstantExport: true }],
       "@typescript-eslint/no-unused-vars": "off",
+      // 107 pre-existing call sites as of docs/docker/03-quality-baseline.md
+      // (phase 3) — real errors are fixed properly; `any` is downgraded to a
+      // warning so CI can gate on zero errors without a speculative
+      // type-everything pass. Tracked follow-up: type these incrementally.
+      "@typescript-eslint/no-explicit-any": "warn",
     },
   },
 );

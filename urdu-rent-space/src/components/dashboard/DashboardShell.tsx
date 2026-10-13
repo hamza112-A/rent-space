@@ -1,4 +1,5 @@
-import React, { useState, type LucideIcon } from 'react';
+import React, { useState } from 'react';
+import type { LucideIcon } from 'lucide-react';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useAuth } from '@/contexts/AuthContext';
 import Layout from '@/components/layout/Layout';

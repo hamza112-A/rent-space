@@ -46,7 +46,7 @@ export function useFilterState<T extends Record<string, FilterPrimitive>>(defaul
   }, [setSearchParams, defaults]);
 
   const setValue = useCallback(<K extends keyof T>(key: K, value: T[K], options?: { replace?: boolean }) => {
-    setValues({ [key]: value } as Partial<T>, options);
+    setValues({ [key]: value } as unknown as Partial<T>, options);
   }, [setValues]);
 
   const resetAll = useCallback(() => {

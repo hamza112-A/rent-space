@@ -55,7 +55,10 @@ const AdminUsers: React.FC = () => {
   useEffect(() => { fetchUsers(); }, [page, statusFilter, roleFilter]);
 
   useEffect(() => {
-    const timeout = setTimeout(() => { page === 1 ? fetchUsers() : filters.setValue('page', 1); }, 500);
+    const timeout = setTimeout(() => {
+      if (page === 1) fetchUsers();
+      else filters.setValue('page', 1);
+    }, 500);
     return () => clearTimeout(timeout);
   }, [search]);
 

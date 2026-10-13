@@ -46,7 +46,10 @@ const AdminListings: React.FC = () => {
   useEffect(() => { fetchListings(); }, [page, statusFilter, categoryFilter]);
 
   useEffect(() => {
-    const timeout = setTimeout(() => { page === 1 ? fetchListings() : filters.setValue('page', 1); }, 500);
+    const timeout = setTimeout(() => {
+      if (page === 1) fetchListings();
+      else filters.setValue('page', 1);
+    }, 500);
     return () => clearTimeout(timeout);
   }, [search]);
 
