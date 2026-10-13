@@ -40,6 +40,13 @@ Images should be built once by CI, scanned, and promoted — never built by hand
 - New: `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `.github/dependabot.yml`, `compose.ci.yaml`
 - Later: remove `.github/workflows/keep-alive.yml` (after cutover)
 
+## Results (2026-10-13)
+
+- `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `.github/dependabot.yml`, and `compose.ci.yaml` are written, matching every bullet in the Steps section above. All third-party actions are pinned to real commit SHAs resolved directly from each action's repo via `git ls-remote` (not guessed), with the version in a trailing comment.
+- `compose.ci.yaml` was run for real, locally, exactly as `ci.yml`'s smoke-test step does: `docker compose -f compose.yaml -f compose.ci.yaml up -d --build --wait` brought all three services (`api`, `web`, `mongo`) to `healthy`, and every one of the documented curl checks passed — `/healthz` (200 `ok`), `/` (200), `/env.js` (served from tmpfs), `/api/v1/categories` (200, proxied through to a live Mongo), a deep link (200), and `/health/ready` on the API directly (200, `mongo: OK`).
+- Both workflow files validated with `actionlint` (installed via Homebrew for this): zero errors. The only `shellcheck` findings are two `info`-level SC2029 notes on the intentional client-side variable expansion in the SSH rollback commands — not a bug, that's the point (the already-known tag/host gets embedded into the command sent to the server, not re-interpreted remotely).
+- **Not done, and can't be from here**: the actual GHCR push (needs `release.yml` to run in GitHub Actions against the real repo), the `staging`/`production` GitHub Environments with their secrets (`DEPLOY_SSH_KEY`, `STAGING_HOST`, `PRODUCTION_HOST`, `STAGING_KNOWN_HOSTS`, `PRODUCTION_KNOWN_HOSTS`) and the production environment's required-reviewer rule, and branch protection on `main` — all configured in GitHub's own Settings UI (or via `gh api`), not expressible as files in this repo. None of it can go live until phase 7's server actually exists.
+
 ## Acceptance Criteria
 
 - A docs-only PR runs only gitleaks; a backend PR runs the full pipeline in < 10 minutes with a warm cache.

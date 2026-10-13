@@ -1,0 +1,35 @@
+# CI smoke-test overlay: `docker compose -f compose.yaml -f compose.ci.yaml
+# up -d --wait`. Builds both images locally (the base file only has
+# `image:`), runs the API against a throwaway Mongo with the phase 2 dummy
+# config (ci.env), and publishes only `web` — mirroring production's
+# "only the edge publishes ports" shape.
+services:
+  api:
+    build:
+      context: ./urdu-rent-space-backend
+      target: runtime
+    env_file: urdu-rent-space-backend/ci.env
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./urdu-rent-space
+      target: runtime
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  mongo:
+    image: mongo:7
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ci
+      MONGO_INITDB_ROOT_PASSWORD: ci
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - data

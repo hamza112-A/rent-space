@@ -1,0 +1,52 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /urdu-rent-space-backend
+    schedule:
+      interval: weekly
+    groups:
+      minor-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: npm
+    directory: /urdu-rent-space
+    schedule:
+      interval: weekly
+    groups:
+      minor-patch:
+        update-types: ["minor", "patch"]
+
+  # Dockerfile base images (node:22-alpine, nginxinc/nginx-unprivileged)
+  - package-ecosystem: docker
+    directory: /urdu-rent-space-backend
+    schedule:
+      interval: weekly
+    groups:
+      minor-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: docker
+    directory: /urdu-rent-space
+    schedule:
+      interval: weekly
+    groups:
+      minor-patch:
+        update-types: ["minor", "patch"]
+
+  # compose.yaml / compose.override.yaml / compose.prod.yaml / compose.ci.yaml
+  # image references (mongo, caddy, mongo-express)
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      minor-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      minor-patch:
+        update-types: ["minor", "patch"]

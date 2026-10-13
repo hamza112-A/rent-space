@@ -1,0 +1,223 @@
+name: Release
+
+# Images are built once here and only ever pulled on the server — never
+# built by hand on a laptop or on the production host (docs/docker/
+# runbooks/server-setup.md).
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      tag: ${{ steps.vars.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.0
+
+      - id: vars
+        run: |
+          echo "tag=sha-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.11.1
+
+      - id: meta-api
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.9.0
+        with:
+          images: ghcr.io/hamza112-a/rent-space-api
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=raw,value=main,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+
+      - id: build-api
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.18.0
+        with:
+          context: ./urdu-rent-space-backend
+          target: runtime
+          push: true
+          platforms: linux/arm64
+          tags: ${{ steps.meta-api.outputs.tags }}
+          labels: ${{ steps.meta-api.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+          build-args: |
+            APP_VERSION=${{ steps.meta-api.outputs.version }}
+            GIT_SHA=${{ github.sha }}
+            BUILD_DATE=${{ steps.vars.outputs.date }}
+
+      - id: meta-web
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.9.0
+        with:
+          images: ghcr.io/hamza112-a/rent-space-web
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=raw,value=main,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+
+      - id: build-web
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.18.0
+        with:
+          context: ./urdu-rent-space
+          target: runtime
+          push: true
+          platforms: linux/arm64
+          tags: ${{ steps.meta-web.outputs.tags }}
+          labels: ${{ steps.meta-web.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Trivy scan pushed api digest
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/hamza112-a/rent-space-api@${{ steps.build-api.outputs.digest }}
+          format: sarif
+          output: trivy-api.sarif
+          severity: CRITICAL,HIGH
+      - uses: github/codeql-action/upload-sarif@9f759ee644a3e7c15c1390abf49868036c00067b # v3.31.1
+        with:
+          sarif_file: trivy-api.sarif
+          category: trivy-api
+
+      - name: Trivy scan pushed web digest
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/hamza112-a/rent-space-web@${{ steps.build-web.outputs.digest }}
+          format: sarif
+          output: trivy-web.sarif
+          severity: CRITICAL,HIGH
+      - uses: github/codeql-action/upload-sarif@9f759ee644a3e7c15c1390abf49868036c00067b # v3.31.1
+        with:
+          sarif_file: trivy-web.sarif
+          category: trivy-web
+
+  # Automatic. Requires (set up per docs/docker/runbooks/server-setup.md,
+  # then added as repo/environment secrets): STAGING_HOST, DEPLOY_SSH_KEY,
+  # STAGING_KNOWN_HOSTS (the output of `ssh-keyscan <host>`, never
+  # StrictHostKeyChecking=no).
+  deploy-staging:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          umask 077
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519
+          printf '%s\n' "${{ secrets.STAGING_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+
+      - name: Deploy
+        run: |
+          set -e
+          ssh -o StrictHostKeyChecking=yes "deploy@${{ secrets.STAGING_HOST }}" "
+            set -e
+            cd /home/deploy/rent-space
+            export TAG=${{ needs.build-and-push.outputs.tag }}
+            export STACK=staging
+            docker compose --env-file /etc/rent-space/staging/compose.env pull
+            docker rollout -f compose.yaml -f compose.prod.yaml api
+            docker compose --env-file /etc/rent-space/staging/compose.env -f compose.yaml -f compose.prod.yaml up -d web edge
+          "
+
+      - name: Health check
+        id: health
+        run: |
+          for _ in $(seq 1 10); do
+            if curl -fsS https://rentspace-staging.duckdns.org/health/ready; then exit 0; fi
+            sleep 5
+          done
+          exit 1
+
+      - name: Rollback on failed health check
+        if: failure() && steps.health.outcome == 'failure'
+        run: |
+          LAST_GOOD=$(ssh "deploy@${{ secrets.STAGING_HOST }}" 'cat /etc/rent-space/staging/last-good-tag 2>/dev/null || echo local')
+          ssh "deploy@${{ secrets.STAGING_HOST }}" "
+            cd /home/deploy/rent-space
+            export TAG=$LAST_GOOD STACK=staging
+            docker rollout -f compose.yaml -f compose.prod.yaml api
+          "
+          echo "Rolled back staging to $LAST_GOOD after a failed health check."
+
+      - name: Record last-good-tag
+        run: ssh "deploy@${{ secrets.STAGING_HOST }}" "echo '${{ needs.build-and-push.outputs.tag }}' > /etc/rent-space/staging/last-good-tag"
+
+  # Gated by a required reviewer — configured on the `production` GitHub
+  # Environment (Settings -> Environments), not expressible in this file.
+  # Requires: PRODUCTION_HOST, PRODUCTION_KNOWN_HOSTS (DEPLOY_SSH_KEY is
+  # shared with staging, scoped to the one `deploy` user on the one VM —
+  # see server-setup.md).
+  deploy-production:
+    needs: [build-and-push, deploy-staging]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          umask 077
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519
+          printf '%s\n' "${{ secrets.PRODUCTION_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+
+      # Release-note-driven migrations (phase 9) run as a step here, before
+      # the rollout, when a release calls for one — none wired up yet.
+      - name: Deploy
+        run: |
+          set -e
+          ssh -o StrictHostKeyChecking=yes "deploy@${{ secrets.PRODUCTION_HOST }}" "
+            set -e
+            cd /home/deploy/rent-space
+            export TAG=${{ needs.build-and-push.outputs.tag }}
+            export STACK=prod
+            docker compose --env-file /etc/rent-space/prod/compose.env pull
+            docker rollout -f compose.yaml -f compose.prod.yaml api
+            docker compose --env-file /etc/rent-space/prod/compose.env -f compose.yaml -f compose.prod.yaml up -d web edge
+          "
+
+      - name: Health check
+        id: health
+        run: |
+          for _ in $(seq 1 10); do
+            if curl -fsS https://rentspace.duckdns.org/health/ready; then exit 0; fi
+            sleep 5
+          done
+          exit 1
+
+      - name: Rollback on failed health check
+        if: failure() && steps.health.outcome == 'failure'
+        run: |
+          LAST_GOOD=$(ssh "deploy@${{ secrets.PRODUCTION_HOST }}" 'cat /etc/rent-space/prod/last-good-tag 2>/dev/null || echo local')
+          ssh "deploy@${{ secrets.PRODUCTION_HOST }}" "
+            cd /home/deploy/rent-space
+            export TAG=$LAST_GOOD STACK=prod
+            docker rollout -f compose.yaml -f compose.prod.yaml api
+          "
+          echo "Rolled back production to $LAST_GOOD after a failed health check."
+
+      - name: Record last-good-tag
+        run: ssh "deploy@${{ secrets.PRODUCTION_HOST }}" "echo '${{ needs.build-and-push.outputs.tag }}' > /etc/rent-space/prod/last-good-tag"
