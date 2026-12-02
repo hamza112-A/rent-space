@@ -3,7 +3,8 @@ const crypto = require('crypto');
 const config = require('../config/env');
 const speakeasy = require('speakeasy');
 const QRCode = require('qrcode');
-const User = require('../models/User');
+const prisma = require('../config/prisma');
+const userService = require('../services/userService');
 const { sendEmail } = require('../services/emailService');
 const { sendSMS } = require('../services/smsService');
 const { generateOTP } = require('../utils/otpGenerator');
@@ -17,13 +18,32 @@ const {
   CLEAR_COOKIE_MAX_AGE_MS
 } = require('../utils/cookieOptions');
 
+// type -> the flattened column names each OTP flow touches.
+const VERIFICATION_FIELDS = {
+  email: {
+    verified: 'emailVerified',
+    verifiedAt: 'emailVerifiedAt',
+    code: 'emailVerificationToken',
+    expires: 'emailVerificationExpires',
+    attempts: 'emailVerificationAttempts',
+    lastSentAt: 'emailVerificationLastSent'
+  },
+  phone: {
+    verified: 'phoneVerified',
+    verifiedAt: 'phoneVerifiedAt',
+    code: 'phoneOtp',
+    expires: 'phoneOtpExpires',
+    attempts: 'phoneVerificationAttempts',
+    lastSentAt: 'phoneVerificationLastSent'
+  }
+};
+
 // @desc    Register user
 // @route   POST /api/v1/auth/register
 // @access  Public
 const register = asyncHandler(async (req, res, next) => {
   const { fullName, email, phone, password, role } = req.body;
 
-  // Validate input
   const validation = validateInput({
     fullName: { value: fullName, rules: ['required', 'string', 'max:100'] },
     email: { value: email, rules: ['required', 'email'] },
@@ -36,50 +56,39 @@ const register = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Validation failed', 400, validation.errors));
   }
 
-  // Check if user already exists
-  const existingUser = await User.findOne({
-    $or: [{ email }, { phone }]
-  });
+  const existingUser = await prisma.user.findFirst({ where: { OR: [{ email }, { phone }] } });
 
   if (existingUser) {
     return next(new ErrorResponse('User already exists with this email or phone', 400));
   }
 
-  // Create user
-  const user = await User.create({
-    fullName,
-    email,
-    phone,
-    password,
-    role
-  });
-
-  // Generate OTP for email and phone verification
   const emailOTP = generateOTP();
   const phoneOTP = generateOTP();
+  const otpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
 
-  // Set OTP in user document
-  user.verification.email.token = emailOTP;
-  user.verification.email.tokenExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-  user.verification.email.lastSentAt = new Date();
-  user.verification.phone.otp = phoneOTP;
-  user.verification.phone.otpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-  user.verification.phone.lastSentAt = new Date();
+  const user = await prisma.user.create({
+    data: {
+      fullName,
+      email,
+      phone,
+      password: await userService.hashPassword(password),
+      role,
+      emailVerificationToken: emailOTP,
+      emailVerificationExpires: otpExpires,
+      emailVerificationLastSent: new Date(),
+      phoneOtp: phoneOTP,
+      phoneOtpExpires: otpExpires,
+      phoneVerificationLastSent: new Date()
+    }
+  });
 
-  await user.save({ validateBeforeSave: false });
-
-  // Send verification emails and SMS
   try {
     await Promise.all([
       sendEmail({
         to: email,
         subject: 'Verify Your Email - Urdu Rent Space',
         template: 'emailVerification',
-        data: {
-          fullName,
-          otp: emailOTP,
-          expiresIn: '10 minutes'
-        }
+        data: { fullName, otp: emailOTP, expiresIn: '10 minutes' }
       }),
       sendSMS({
         to: phone,
@@ -94,13 +103,10 @@ const register = asyncHandler(async (req, res, next) => {
   res.status(201).json({
     success: true,
     data: {
-      userId: user._id,
+      userId: user.id,
       email: user.email,
       message: 'Registration successful. Please verify your email and phone number.',
-      verificationRequired: {
-        email: true,
-        phone: true
-      }
+      verificationRequired: { email: true, phone: true }
     }
   });
 });
@@ -111,7 +117,6 @@ const register = asyncHandler(async (req, res, next) => {
 const login = asyncHandler(async (req, res, next) => {
   const { email, phone, password } = req.body;
 
-  // Validate input
   if (!password) {
     return next(new ErrorResponse('Password is required', 400));
   }
@@ -120,20 +125,16 @@ const login = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Email or phone is required', 400));
   }
 
-  // Find user by email or phone
-  const query = email ? { email } : { phone };
-  const user = await User.findOne(query).select('+password');
+  const user = await prisma.user.findUnique({ where: email ? { email } : { phone } });
 
   if (!user) {
     return next(new ErrorResponse('Invalid credentials', 401));
   }
 
-  // Check if account is locked
-  if (user.isLocked) {
+  if (userService.isLocked(user)) {
     return next(new ErrorResponse('Account is temporarily locked due to too many failed login attempts', 423));
   }
 
-  // Check if account is suspended or banned
   if (user.status === 'suspended') {
     return next(new ErrorResponse('Account is suspended', 403));
   }
@@ -142,68 +143,43 @@ const login = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Account is banned', 403));
   }
 
-  // Check password
-  const isMatch = await user.matchPassword(password);
+  // Deleted is a soft-delete tombstone (see deleteAccount) — unlike
+  // 'deactivated', logging back in must not revive it.
+  if (user.status === 'deleted') {
+    return next(new ErrorResponse('Invalid credentials', 401));
+  }
+
+  const isMatch = await userService.matchPassword(password, user.password);
 
   if (!isMatch) {
-    await user.incLoginAttempts();
+    await userService.incLoginAttempts(user);
     return next(new ErrorResponse('Invalid credentials', 401));
   }
 
   // A correct-password login on a self-deactivated account reactivates it —
   // see deactivateAccount() and docs/redesign/10-settings.md.
-  let reactivated = false;
-  if (user.status === 'deactivated') {
-    user.status = 'active';
-    reactivated = true;
-  }
-
-  // Reset login attempts on successful login
+  const update = { lastLogin: new Date() };
+  const reactivated = user.status === 'deactivated';
+  if (reactivated) update.status = 'active';
   if (user.loginAttempts > 0) {
-    await user.resetLoginAttempts();
+    update.loginAttempts = 0;
+    update.lockUntil = null;
   }
+  await prisma.user.update({ where: { id: user.id }, data: update });
+  const updatedUser = { ...user, ...update };
 
-  // Update last login
-  user.lastLogin = new Date();
-  await user.save({ validateBeforeSave: false });
+  const accessToken = userService.getSignedJwtToken(updatedUser);
+  const refreshToken = await userService.generateRefreshToken(updatedUser, req.headers['user-agent']);
 
-  // Generate tokens
-  const accessToken = user.getSignedJwtToken();
-  const refreshToken = user.generateRefreshToken();
-  await user.save({ validateBeforeSave: false });
-
-  // Cookie options
-  const accessTokenOptions = cookieOptions(ACCESS_TOKEN_MAX_AGE_MS);
-  const refreshTokenOptions = cookieOptions(REFRESH_TOKEN_MAX_AGE_MS);
-
-  // Set tokens in HTTP-only cookies
-  res.cookie('accessToken', accessToken, accessTokenOptions);
-  res.cookie('refreshToken', refreshToken, refreshTokenOptions);
+  res.cookie('accessToken', accessToken, cookieOptions(ACCESS_TOKEN_MAX_AGE_MS));
+  res.cookie('refreshToken', refreshToken, cookieOptions(REFRESH_TOKEN_MAX_AGE_MS));
 
   res.status(200).json({
     success: true,
     data: {
       expiresIn: 7 * 24 * 60 * 60, // 7 days in seconds
       reactivated,
-      user: {
-        _id: user._id,
-        fullName: user.fullName,
-        email: user.email,
-        phone: user.phone,
-        role: user.role,
-        activeMode: user.activeMode,
-        ownerProfile: user.ownerProfile,
-        buyerProfile: user.buyerProfile,
-        avatar: user.avatar,
-        profileImage: user.avatar?.url,
-        isEmailVerified: user.verification?.email?.verified || false,
-        isPhoneVerified: user.verification?.phone?.verified || false,
-        isVerified: user.isFullyVerified,
-        isAdmin: user.isAdmin || false,
-        isSuperAdmin: user.isSuperAdmin || false,
-        adminRole: user.adminRole || 'none',
-        subscription: user.subscription
-      }
+      user: userService.serializeUser(updatedUser)
     }
   });
 });
@@ -214,97 +190,77 @@ const login = asyncHandler(async (req, res, next) => {
 const verifyOTP = asyncHandler(async (req, res, next) => {
   const { userId, otp, type } = req.body;
 
-  // Validate input
   if (!userId || !otp || !type) {
     return next(new ErrorResponse('User ID, OTP, and type are required', 400));
   }
 
-  if (!['email', 'phone'].includes(type)) {
+  const fields = VERIFICATION_FIELDS[type];
+  if (!fields) {
     return next(new ErrorResponse('Type must be either email or phone', 400));
   }
 
-  const user = await User.findById(userId);
+  const user = await prisma.user.findUnique({ where: { id: userId } });
 
   if (!user) {
     return next(new ErrorResponse('User not found', 404));
   }
 
-  const verification = user.verification[type];
-
-  // Check if already verified
-  if (verification.verified) {
+  if (user[fields.verified]) {
     return next(new ErrorResponse(`${type} is already verified`, 400));
   }
 
-  // Check OTP attempts (applies to both email and phone)
-  if (verification.attempts >= 5) {
+  if (user[fields.attempts] >= 5) {
     return next(new ErrorResponse('Too many OTP attempts. Please request a new OTP.', 429));
   }
 
-  // Check OTP expiry
-  const otpField = type === 'email' ? 'token' : 'otp';
-  const expiryField = type === 'email' ? 'tokenExpires' : 'otpExpires';
-
-  if (!verification[otpField] || verification[expiryField] < new Date()) {
+  if (!user[fields.code] || user[fields.expires] < new Date()) {
     return next(new ErrorResponse('OTP has expired. Please request a new one.', 400));
   }
 
-  // Verify OTP
-  if (verification[otpField] !== otp) {
-    verification.attempts += 1;
-    await user.save({ validateBeforeSave: false });
+  if (user[fields.code] !== otp) {
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { [fields.attempts]: { increment: 1 } }
+    });
     return next(new ErrorResponse('Invalid OTP', 400));
   }
 
-  // Mark as verified
-  verification.verified = true;
-  verification.verifiedAt = new Date();
-  verification[otpField] = undefined;
-  verification[expiryField] = undefined;
-  verification.attempts = 0;
+  const update = {
+    [fields.verified]: true,
+    [fields.verifiedAt]: new Date(),
+    [fields.code]: null,
+    [fields.expires]: null,
+    [fields.attempts]: 0
+  };
+  if (type === 'email') update.status = 'active';
 
-  // Activate user if email is verified
-  if (type === 'email') {
-    user.status = 'active';
-  }
+  await prisma.user.update({ where: { id: user.id }, data: update });
+  const updatedUser = { ...user, ...update };
 
-  await user.save({ validateBeforeSave: false });
+  // Issue real session tokens (via the shared service, so the refresh token
+  // is persisted) rather than one-off jwt.sign calls — the Mongo version
+  // signed a refresh token here without ever storing it, so the /refresh
+  // endpoint's revocation check would always reject it. Fixed, not reproduced.
+  const accessToken = userService.getSignedJwtToken(updatedUser);
+  const refreshToken = await userService.generateRefreshToken(updatedUser, req.headers['user-agent']);
 
-  // Generate tokens so user can log in after verification
-  const accessToken = jwt.sign(
-    { id: user._id, role: user.role },
-    config.JWT_SECRET,
-    { expiresIn: config.JWT_EXPIRES_IN }
-  );
-
-  const refreshToken = jwt.sign(
-    { id: user._id },
-    config.JWT_REFRESH_SECRET,
-    { expiresIn: config.JWT_REFRESH_EXPIRES_IN }
-  );
-
-  // Cookie options
-  const accessTokenOptions = cookieOptions(ACCESS_TOKEN_MAX_AGE_MS);
-  const refreshTokenOptions = cookieOptions(REFRESH_TOKEN_MAX_AGE_MS);
-
-  // Set tokens in HTTP-only cookies
-  res.cookie('accessToken', accessToken, accessTokenOptions);
-  res.cookie('refreshToken', refreshToken, refreshTokenOptions);
+  res.cookie('accessToken', accessToken, cookieOptions(ACCESS_TOKEN_MAX_AGE_MS));
+  res.cookie('refreshToken', refreshToken, cookieOptions(REFRESH_TOKEN_MAX_AGE_MS));
 
   res.status(200).json({
     success: true,
     data: {
       message: `${type} verified successfully`,
       verified: true,
-      isFullyVerified: user.isFullyVerified,
+      isFullyVerified: userService.isFullyVerified(updatedUser),
       user: {
-        _id: user._id,
-        fullName: user.fullName,
-        email: user.email,
-        phone: user.phone,
-        role: user.role,
-        isEmailVerified: user.verification?.email?.verified || false,
-        isPhoneVerified: user.verification?.phone?.verified || false,
+        id: updatedUser.id,
+        fullName: updatedUser.fullName,
+        email: updatedUser.email,
+        phone: updatedUser.phone,
+        role: updatedUser.role,
+        isEmailVerified: updatedUser.emailVerified,
+        isPhoneVerified: updatedUser.phoneVerified
       }
     }
   });
@@ -320,54 +276,47 @@ const resendOTP = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('User ID and type are required', 400));
   }
 
-  if (!['email', 'phone'].includes(type)) {
+  const fields = VERIFICATION_FIELDS[type];
+  if (!fields) {
     return next(new ErrorResponse('Type must be either email or phone', 400));
   }
 
-  const user = await User.findById(userId);
+  const user = await prisma.user.findUnique({ where: { id: userId } });
 
   if (!user) {
     return next(new ErrorResponse('User not found', 404));
   }
 
-  const verification = user.verification[type];
-
-  // Check if already verified
-  if (verification.verified) {
+  if (user[fields.verified]) {
     return next(new ErrorResponse(`${type} is already verified`, 400));
   }
 
-  // Cooldown to prevent resend spam (and to stop attempts from being reset for free)
   const RESEND_COOLDOWN_MS = 60 * 1000;
-  if (verification.lastSentAt && Date.now() - verification.lastSentAt.getTime() < RESEND_COOLDOWN_MS) {
-    const waitSeconds = Math.ceil((RESEND_COOLDOWN_MS - (Date.now() - verification.lastSentAt.getTime())) / 1000);
+  const lastSentAt = user[fields.lastSentAt];
+  if (lastSentAt && Date.now() - lastSentAt.getTime() < RESEND_COOLDOWN_MS) {
+    const waitSeconds = Math.ceil((RESEND_COOLDOWN_MS - (Date.now() - lastSentAt.getTime())) / 1000);
     return next(new ErrorResponse(`Please wait ${waitSeconds} seconds before requesting another OTP`, 429));
   }
 
-  // Generate new OTP
   const newOTP = generateOTP();
-  const otpField = type === 'email' ? 'token' : 'otp';
-  const expiryField = type === 'email' ? 'tokenExpires' : 'otpExpires';
 
-  verification[otpField] = newOTP;
-  verification[expiryField] = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-  verification.attempts = 0;
-  verification.lastSentAt = new Date();
+  await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      [fields.code]: newOTP,
+      [fields.expires]: new Date(Date.now() + 10 * 60 * 1000),
+      [fields.attempts]: 0,
+      [fields.lastSentAt]: new Date()
+    }
+  });
 
-  await user.save({ validateBeforeSave: false });
-
-  // Send OTP
   try {
     if (type === 'email') {
       await sendEmail({
         to: user.email,
         subject: 'Verify Your Email - Urdu Rent Space',
         template: 'emailVerification',
-        data: {
-          fullName: user.fullName,
-          otp: newOTP,
-          expiresIn: '10 minutes'
-        }
+        data: { fullName: user.fullName, otp: newOTP, expiresIn: '10 minutes' }
       });
     } else {
       await sendSMS({
@@ -382,10 +331,7 @@ const resendOTP = asyncHandler(async (req, res, next) => {
 
   res.status(200).json({
     success: true,
-    data: {
-      message: `OTP sent to ${type} successfully`,
-      expiresIn: 10 * 60 // 10 minutes in seconds
-    }
+    data: { message: `OTP sent to ${type} successfully`, expiresIn: 10 * 60 }
   });
 });
 
@@ -415,7 +361,7 @@ const selectRole = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Invalid role selected', 400));
   }
 
-  const user = await User.findById(req.user.id);
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
   if (!user) {
     return next(new ErrorResponse('User not found', 404));
@@ -426,21 +372,20 @@ const selectRole = asyncHandler(async (req, res, next) => {
   const nextRole = capabilities.size === 2 ? 'both' : [...capabilities][0];
   const addedCapability = capabilities.size > ROLE_CAPABILITIES[previousRole].length;
 
-  user.role = nextRole;
-
+  const data = { role: nextRole };
   // Land the user in the dashboard for the capability they just added.
   if (addedCapability) {
-    user.activeMode = ROLE_CAPABILITIES[role].find((r) => !ROLE_CAPABILITIES[previousRole].includes(r));
+    data.activeMode = ROLE_CAPABILITIES[role].find((r) => !ROLE_CAPABILITIES[previousRole].includes(r));
   }
 
-  await user.save();
+  const updated = await prisma.user.update({ where: { id: user.id }, data });
 
   res.status(200).json({
     success: true,
     data: {
       message: addedCapability ? 'Role added successfully' : 'Role unchanged',
-      role: user.role,
-      activeMode: user.activeMode,
+      role: updated.role,
+      activeMode: updated.activeMode,
       addedCapability
     }
   });
@@ -457,38 +402,22 @@ const refreshToken = asyncHandler(async (req, res, next) => {
   }
 
   try {
-    // Verify refresh token
     const decoded = jwt.verify(token, config.JWT_REFRESH_SECRET);
-    
-    const user = await User.findById(decoded.id);
+    const user = await prisma.user.findUnique({ where: { id: decoded.id } });
 
     if (!user) {
       return next(new ErrorResponse('User not found', 404));
     }
 
-    // Check if refresh token exists in user's tokens
-    const tokenExists = user.refreshTokens.some(rt => rt.token === token);
-
-    if (!tokenExists) {
+    const stored = await prisma.userRefreshToken.findUnique({ where: { token } });
+    if (!stored || stored.userId !== user.id) {
       return next(new ErrorResponse('Invalid refresh token', 401));
     }
 
-    // Generate new access token
-    const accessToken = user.getSignedJwtToken();
+    const accessToken = userService.getSignedJwtToken(user);
+    res.cookie('accessToken', accessToken, cookieOptions(ACCESS_TOKEN_MAX_AGE_MS));
 
-    // Cookie options
-    const accessTokenOptions = cookieOptions(ACCESS_TOKEN_MAX_AGE_MS);
-
-    // Set new access token in cookie
-    res.cookie('accessToken', accessToken, accessTokenOptions);
-
-    res.status(200).json({
-      success: true,
-      data: {
-        expiresIn: 7 * 24 * 60 * 60
-      }
-    });
-
+    res.status(200).json({ success: true, data: { expiresIn: 7 * 24 * 60 * 60 } });
   } catch (error) {
     return next(new ErrorResponse('Invalid refresh token', 401));
   }
@@ -501,26 +430,14 @@ const logout = asyncHandler(async (req, res, next) => {
   const token = req.cookies.refreshToken || req.body.refreshToken;
 
   if (token) {
-    // Remove refresh token from user's tokens
-    const user = await User.findById(req.user.id);
-    if (user) {
-      user.refreshTokens = user.refreshTokens.filter(rt => rt.token !== token);
-      await user.save({ validateBeforeSave: false });
-    }
+    await prisma.userRefreshToken.deleteMany({ where: { userId: req.user.id, token } });
   }
 
-  // Clear both cookies
   const clearOptions = cookieOptions(CLEAR_COOKIE_MAX_AGE_MS);
-
   res.cookie('accessToken', 'none', clearOptions);
   res.cookie('refreshToken', 'none', clearOptions);
 
-  res.status(200).json({
-    success: true,
-    data: {
-      message: 'Logged out successfully'
-    }
-  });
+  res.status(200).json({ success: true, data: { message: 'Logged out successfully' } });
 });
 
 // @desc    Forgot password
@@ -533,27 +450,18 @@ const forgotPassword = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Email is required', 400));
   }
 
-  const user = await User.findOne({ email });
+  const user = await prisma.user.findUnique({ where: { email } });
 
   if (!user) {
     return next(new ErrorResponse('User not found with this email', 404));
   }
 
-  // Generate reset token
   const resetToken = crypto.randomBytes(20).toString('hex');
+  const passwordResetToken = crypto.createHash('sha256').update(resetToken).digest('hex');
+  const passwordResetExpires = new Date(Date.now() + 10 * 60 * 1000);
 
-  // Hash token and set to resetPasswordToken field
-  user.passwordResetToken = crypto
-    .createHash('sha256')
-    .update(resetToken)
-    .digest('hex');
+  await prisma.user.update({ where: { id: user.id }, data: { passwordResetToken, passwordResetExpires } });
 
-  // Set expire
-  user.passwordResetExpires = Date.now() + 10 * 60 * 1000; // 10 minutes
-
-  await user.save({ validateBeforeSave: false });
-
-  // Create reset URL
   const resetUrl = `${process.env.FRONTEND_URL}/reset-password/${resetToken}`;
 
   try {
@@ -561,26 +469,17 @@ const forgotPassword = asyncHandler(async (req, res, next) => {
       to: user.email,
       subject: 'Password Reset Request - Urdu Rent Space',
       template: 'passwordReset',
-      data: {
-        fullName: user.fullName,
-        resetUrl,
-        expiresIn: '10 minutes'
-      }
+      data: { fullName: user.fullName, resetUrl, expiresIn: '10 minutes' }
     });
 
-    res.status(200).json({
-      success: true,
-      data: {
-        message: 'Password reset email sent successfully'
-      }
-    });
-
+    res.status(200).json({ success: true, data: { message: 'Password reset email sent successfully' } });
   } catch (error) {
     console.error('Failed to send password reset email:', error);
-    
-    user.passwordResetToken = undefined;
-    user.passwordResetExpires = undefined;
-    await user.save({ validateBeforeSave: false });
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { passwordResetToken: null, passwordResetExpires: null }
+    });
 
     return next(new ErrorResponse('Email could not be sent', 500));
   }
@@ -600,37 +499,33 @@ const resetPassword = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Password must be at least 8 characters', 400));
   }
 
-  // Get hashed token
-  const resetPasswordToken = crypto
-    .createHash('sha256')
-    .update(token)
-    .digest('hex');
+  const passwordResetToken = crypto.createHash('sha256').update(token).digest('hex');
 
-  const user = await User.findOne({
-    passwordResetToken: resetPasswordToken,
-    passwordResetExpires: { $gt: Date.now() }
+  const user = await prisma.user.findFirst({
+    where: { passwordResetToken, passwordResetExpires: { gt: new Date() } }
   });
 
   if (!user) {
     return next(new ErrorResponse('Invalid or expired token', 400));
   }
 
-  // Set new password
-  user.password = newPassword;
-  user.passwordResetToken = undefined;
-  user.passwordResetExpires = undefined;
-  user.passwordChangedAt = new Date();
-
-  // Clear all refresh tokens (force re-login)
-  user.refreshTokens = [];
-
-  await user.save();
+  await prisma.$transaction([
+    prisma.user.update({
+      where: { id: user.id },
+      data: {
+        password: await userService.hashPassword(newPassword),
+        passwordResetToken: null,
+        passwordResetExpires: null,
+        passwordChangedAt: new Date()
+      }
+    }),
+    // Clear all refresh tokens (force re-login everywhere)
+    prisma.userRefreshToken.deleteMany({ where: { userId: user.id } })
+  ]);
 
   res.status(200).json({
     success: true,
-    data: {
-      message: 'Password reset successfully. Please login with your new password.'
-    }
+    data: { message: 'Password reset successfully. Please login with your new password.' }
   });
 });
 
@@ -638,40 +533,8 @@ const resetPassword = asyncHandler(async (req, res, next) => {
 // @route   GET /api/v1/auth/me
 // @access  Private
 const getMe = asyncHandler(async (req, res, next) => {
-  const user = await User.findById(req.user.id);
-
-  // Transform user data for frontend
-  const userData = {
-    _id: user._id,
-    fullName: user.fullName,
-    email: user.email,
-    phone: user.phone,
-    role: user.role,
-    activeMode: user.activeMode,
-    ownerProfile: user.ownerProfile,
-    buyerProfile: user.buyerProfile,
-    avatar: user.avatar,
-    profileImage: user.avatar?.url,
-    bio: user.bio,
-    location: user.location,
-    isEmailVerified: user.verification?.email?.verified || false,
-    isPhoneVerified: user.verification?.phone?.verified || false,
-    isIdentityVerified: user.verification?.identity?.verified || false,
-    isAdmin: user.isAdmin || false,
-    isSuperAdmin: user.isSuperAdmin || false,
-    adminRole: user.adminRole || 'none',
-    verification: user.verification,
-    subscription: user.subscription,
-    stats: user.stats,
-    rating: user.rating,
-    preferences: user.preferences,
-    createdAt: user.createdAt,
-  };
-
-  res.status(200).json({
-    success: true,
-    data: userData
-  });
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+  res.status(200).json({ success: true, data: userService.serializeUser(user) });
 });
 
 // @desc    Change password (for logged-in users)
@@ -688,30 +551,24 @@ const changePassword = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('New password must be at least 8 characters', 400));
   }
 
-  const user = await User.findById(req.user.id).select('+password');
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
   if (!user) {
     return next(new ErrorResponse('User not found', 404));
   }
 
-  // Check current password
-  const isMatch = await user.matchPassword(currentPassword);
+  const isMatch = await userService.matchPassword(currentPassword, user.password);
 
   if (!isMatch) {
     return next(new ErrorResponse('Current password is incorrect', 401));
   }
 
-  // Set new password
-  user.password = newPassword;
-  user.passwordChangedAt = new Date();
-  await user.save();
-
-  res.status(200).json({
-    success: true,
-    data: {
-      message: 'Password changed successfully'
-    }
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { password: await userService.hashPassword(newPassword), passwordChangedAt: new Date() }
   });
+
+  res.status(200).json({ success: true, data: { message: 'Password changed successfully' } });
 });
 
 // @desc    Delete user account
@@ -724,34 +581,36 @@ const deleteAccount = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Password is required to delete account', 400));
   }
 
-  const user = await User.findById(req.user.id).select('+password');
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
   if (!user) {
     return next(new ErrorResponse('User not found', 404));
   }
 
-  // Verify password
-  const isMatch = await user.matchPassword(password);
+  const isMatch = await userService.matchPassword(password, user.password);
 
   if (!isMatch) {
     return next(new ErrorResponse('Password is incorrect', 401));
   }
 
-  // Delete user (or mark as deleted)
-  await User.findByIdAndDelete(req.user.id);
+  // Soft delete, not a hard row delete: the user has FK-referenced history
+  // (bookings, payments, reviews, ...) that must survive for the other party
+  // to that history, and `status: 'deleted'` already exists for exactly this
+  // — the Mongo version called findByIdAndDelete() here, which Postgres's
+  // foreign-key constraints would now correctly reject anyway.
+  await prisma.$transaction([
+    prisma.user.update({
+      where: { id: user.id },
+      data: { status: 'deleted', passwordResetToken: null, passwordResetExpires: null }
+    }),
+    prisma.userRefreshToken.deleteMany({ where: { userId: user.id } })
+  ]);
 
-  // Clear cookies
   const clearOptions = cookieOptions(CLEAR_COOKIE_MAX_AGE_MS);
-
   res.cookie('accessToken', 'none', clearOptions);
   res.cookie('refreshToken', 'none', clearOptions);
 
-  res.status(200).json({
-    success: true,
-    data: {
-      message: 'Account deleted successfully'
-    }
-  });
+  res.status(200).json({ success: true, data: { message: 'Account deleted successfully' } });
 });
 
 // @desc    Deactivate account (reversible — distinct from delete). Logging
@@ -766,19 +625,18 @@ const deactivateAccount = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Password is required to deactivate account', 400));
   }
 
-  const user = await User.findById(req.user.id).select('+password');
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
   if (!user) {
     return next(new ErrorResponse('User not found', 404));
   }
 
-  const isMatch = await user.matchPassword(password);
+  const isMatch = await userService.matchPassword(password, user.password);
   if (!isMatch) {
     return next(new ErrorResponse('Password is incorrect', 401));
   }
 
-  user.status = 'deactivated';
-  await user.save({ validateBeforeSave: false });
+  await prisma.user.update({ where: { id: user.id }, data: { status: 'deactivated' } });
 
   const clearOptions = cookieOptions(CLEAR_COOKIE_MAX_AGE_MS);
   res.cookie('accessToken', 'none', clearOptions);
@@ -794,31 +652,23 @@ const deactivateAccount = asyncHandler(async (req, res, next) => {
 // @route   POST /api/v1/auth/2fa/setup
 // @access  Private
 const setup2FA = asyncHandler(async (req, res, next) => {
-  const user = await User.findById(req.user.id).select('+twoFactorAuth.secret');
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
   if (!user) {
     return next(new ErrorResponse('User not found', 404));
   }
 
-  if (user.twoFactorAuth?.enabled) {
+  if (user.twoFactorEnabled) {
     return next(new ErrorResponse('2FA is already enabled', 400));
   }
 
-  // Generate secret
-  const secret = speakeasy.generateSecret({
-    name: `UrduRentSpace:${user.email}`,
-    length: 20
-  });
+  const secret = speakeasy.generateSecret({ name: `UrduRentSpace:${user.email}`, length: 20 });
 
-  // Store secret temporarily (not enabled yet)
-  user.twoFactorAuth = {
-    enabled: false,
-    secret: secret.base32,
-    backupCodes: []
-  };
-  await user.save({ validateBeforeSave: false });
+  await prisma.$transaction([
+    prisma.user.update({ where: { id: user.id }, data: { twoFactorEnabled: false, twoFactorSecret: secret.base32 } }),
+    prisma.userTwoFactorBackupCode.deleteMany({ where: { userId: user.id } })
+  ]);
 
-  // Generate QR code
   const qrCodeUrl = await QRCode.toDataURL(secret.otpauth_url);
 
   res.status(200).json({
@@ -831,6 +681,11 @@ const setup2FA = asyncHandler(async (req, res, next) => {
   });
 });
 
+const generateBackupCodes = () => Array.from({ length: 10 }, () => ({
+  code: crypto.randomBytes(4).toString('hex').toUpperCase(),
+  used: false
+}));
+
 // @desc    Verify and enable 2FA
 // @route   POST /api/v1/auth/2fa/verify
 // @access  Private
@@ -841,53 +696,36 @@ const verify2FA = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Verification token is required', 400));
   }
 
-  const user = await User.findById(req.user.id).select('+twoFactorAuth.secret');
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
   if (!user) {
     return next(new ErrorResponse('User not found', 404));
   }
 
-  if (!user.twoFactorAuth?.secret) {
+  if (!user.twoFactorSecret) {
     return next(new ErrorResponse('Please setup 2FA first', 400));
   }
 
-  if (user.twoFactorAuth?.enabled) {
+  if (user.twoFactorEnabled) {
     return next(new ErrorResponse('2FA is already enabled', 400));
   }
 
-  // Verify token
-  const verified = speakeasy.totp.verify({
-    secret: user.twoFactorAuth.secret,
-    encoding: 'base32',
-    token: token,
-    window: 2 // Allow 2 time steps tolerance
-  });
+  const verified = speakeasy.totp.verify({ secret: user.twoFactorSecret, encoding: 'base32', token, window: 2 });
 
   if (!verified) {
     return next(new ErrorResponse('Invalid verification code', 400));
   }
 
-  // Generate backup codes
-  const backupCodes = [];
-  for (let i = 0; i < 10; i++) {
-    backupCodes.push({
-      code: crypto.randomBytes(4).toString('hex').toUpperCase(),
-      used: false
-    });
-  }
+  const backupCodes = generateBackupCodes();
 
-  // Enable 2FA
-  user.twoFactorAuth.enabled = true;
-  user.twoFactorAuth.backupCodes = backupCodes;
-  user.twoFactorAuth.enabledAt = new Date();
-  await user.save({ validateBeforeSave: false });
+  await prisma.$transaction([
+    prisma.user.update({ where: { id: user.id }, data: { twoFactorEnabled: true, twoFactorEnabledAt: new Date() } }),
+    prisma.userTwoFactorBackupCode.createMany({ data: backupCodes.map((bc) => ({ ...bc, userId: user.id })) })
+  ]);
 
   res.status(200).json({
     success: true,
-    data: {
-      message: '2FA enabled successfully',
-      backupCodes: backupCodes.map(bc => bc.code)
-    }
+    data: { message: '2FA enabled successfully', backupCodes: backupCodes.map((bc) => bc.code) }
   });
 });
 
@@ -901,69 +739,59 @@ const disable2FA = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Password is required', 400));
   }
 
-  const user = await User.findById(req.user.id).select('+password +twoFactorAuth.secret');
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
   if (!user) {
     return next(new ErrorResponse('User not found', 404));
   }
 
-  if (!user.twoFactorAuth?.enabled) {
+  if (!user.twoFactorEnabled) {
     return next(new ErrorResponse('2FA is not enabled', 400));
   }
 
-  // Verify password
-  const isMatch = await user.matchPassword(password);
+  const isMatch = await userService.matchPassword(password, user.password);
   if (!isMatch) {
     return next(new ErrorResponse('Password is incorrect', 401));
   }
 
-  // Verify 2FA token if provided
   if (token) {
-    const verified = speakeasy.totp.verify({
-      secret: user.twoFactorAuth.secret,
-      encoding: 'base32',
-      token: token,
-      window: 2
-    });
-
+    const verified = speakeasy.totp.verify({ secret: user.twoFactorSecret, encoding: 'base32', token, window: 2 });
     if (!verified) {
       return next(new ErrorResponse('Invalid 2FA code', 400));
     }
   }
 
-  // Disable 2FA
-  user.twoFactorAuth = {
-    enabled: false,
-    secret: undefined,
-    backupCodes: [],
-    enabledAt: undefined
-  };
-  await user.save({ validateBeforeSave: false });
+  await prisma.$transaction([
+    prisma.user.update({
+      where: { id: user.id },
+      data: { twoFactorEnabled: false, twoFactorSecret: null, twoFactorEnabledAt: null }
+    }),
+    prisma.userTwoFactorBackupCode.deleteMany({ where: { userId: user.id } })
+  ]);
 
-  res.status(200).json({
-    success: true,
-    data: {
-      message: '2FA disabled successfully'
-    }
-  });
+  res.status(200).json({ success: true, data: { message: '2FA disabled successfully' } });
 });
 
 // @desc    Get 2FA status
 // @route   GET /api/v1/auth/2fa/status
 // @access  Private
 const get2FAStatus = asyncHandler(async (req, res, next) => {
-  const user = await User.findById(req.user.id);
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
   if (!user) {
     return next(new ErrorResponse('User not found', 404));
   }
 
+  const backupCodesRemaining = await prisma.userTwoFactorBackupCode.count({
+    where: { userId: user.id, used: false }
+  });
+
   res.status(200).json({
     success: true,
     data: {
-      enabled: user.twoFactorAuth?.enabled || false,
-      enabledAt: user.twoFactorAuth?.enabledAt || null,
-      backupCodesRemaining: user.twoFactorAuth?.backupCodes?.filter(bc => !bc.used).length || 0
+      enabled: user.twoFactorEnabled,
+      enabledAt: user.twoFactorEnabledAt,
+      backupCodesRemaining
     }
   });
 });
@@ -978,40 +806,31 @@ const regenerateBackupCodes = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Password is required', 400));
   }
 
-  const user = await User.findById(req.user.id).select('+password');
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
   if (!user) {
     return next(new ErrorResponse('User not found', 404));
   }
 
-  if (!user.twoFactorAuth?.enabled) {
+  if (!user.twoFactorEnabled) {
     return next(new ErrorResponse('2FA is not enabled', 400));
   }
 
-  // Verify password
-  const isMatch = await user.matchPassword(password);
+  const isMatch = await userService.matchPassword(password, user.password);
   if (!isMatch) {
     return next(new ErrorResponse('Password is incorrect', 401));
   }
 
-  // Generate new backup codes
-  const backupCodes = [];
-  for (let i = 0; i < 10; i++) {
-    backupCodes.push({
-      code: crypto.randomBytes(4).toString('hex').toUpperCase(),
-      used: false
-    });
-  }
+  const backupCodes = generateBackupCodes();
 
-  user.twoFactorAuth.backupCodes = backupCodes;
-  await user.save({ validateBeforeSave: false });
+  await prisma.$transaction([
+    prisma.userTwoFactorBackupCode.deleteMany({ where: { userId: user.id } }),
+    prisma.userTwoFactorBackupCode.createMany({ data: backupCodes.map((bc) => ({ ...bc, userId: user.id })) })
+  ]);
 
   res.status(200).json({
     success: true,
-    data: {
-      message: 'Backup codes regenerated',
-      backupCodes: backupCodes.map(bc => bc.code)
-    }
+    data: { message: 'Backup codes regenerated', backupCodes: backupCodes.map((bc) => bc.code) }
   });
 });
 

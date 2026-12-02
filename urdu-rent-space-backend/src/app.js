@@ -1,12 +1,11 @@
 const express = require('express');
-const mongoose = require('mongoose');
+const prisma = require('./config/prisma');
 const cors = require('cors');
 const helmet = require('helmet');
 const compression = require('compression');
 const pinoHttp = require('pino-http');
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
-const mongoSanitize = require('express-mongo-sanitize');
 const xss = require('xss-clean');
 const hpp = require('hpp');
 const cookieParser = require('cookie-parser');
@@ -203,9 +202,6 @@ app.use(pinoHttp({
   }
 }));
 
-// Data sanitization against NoSQL query injection
-app.use(mongoSanitize());
-
 // Data sanitization against XSS
 app.use(xss());
 
@@ -238,15 +234,21 @@ app.get('/health/live', (req, res) => {
   });
 });
 
-// Readiness: only 200 when Mongo is connected and the process isn't mid-shutdown.
-app.get('/health/ready', (req, res) => {
-  const mongoReady = mongoose.connection.readyState === 1;
-  const ready = mongoReady && !isShuttingDown();
+// Readiness: only 200 when Postgres is reachable and the process isn't mid-shutdown.
+app.get('/health/ready', async (req, res) => {
+  let dbReady = false;
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    dbReady = true;
+  } catch {
+    dbReady = false;
+  }
+  const ready = dbReady && !isShuttingDown();
 
   res.status(ready ? 200 : 503).json({
     status: ready ? 'OK' : 'UNAVAILABLE',
     timestamp: new Date().toISOString(),
-    checks: { mongo: mongoReady ? 'OK' : 'UNAVAILABLE' }
+    checks: { postgres: dbReady ? 'OK' : 'UNAVAILABLE' }
   });
 });
 

@@ -1,50 +1,45 @@
 const jwt = require('jsonwebtoken');
 const asyncHandler = require('./asyncHandler');
 const ErrorResponse = require('../utils/errorResponse');
-const User = require('../models/User');
+const prisma = require('../config/prisma');
+const userService = require('../services/userService');
 const config = require('../config/env');
+
+const getTokenFromRequest = (req) => {
+  if (req.cookies.accessToken && req.cookies.accessToken !== 'none') {
+    return req.cookies.accessToken;
+  }
+  if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
+    return req.headers.authorization.split(' ')[1];
+  }
+  return undefined;
+};
 
 // Protect routes - verify JWT token
 const protect = asyncHandler(async (req, res, next) => {
-  let token;
+  const token = getTokenFromRequest(req);
 
-  // Check for token in cookies first (HTTP-only cookie)
-  if (req.cookies.accessToken && req.cookies.accessToken !== 'none') {
-    token = req.cookies.accessToken;
-  }
-  // Fallback to Authorization header
-  else if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-    token = req.headers.authorization.split(' ')[1];
-  }
-
-  // Make sure token exists
   if (!token) {
     return next(new ErrorResponse('Not authorized to access this route', 401));
   }
 
   try {
-    // Verify token
     const decoded = jwt.verify(token, config.JWT_SECRET);
-
-    // Get user from token
-    const user = await User.findById(decoded.id);
+    const user = await prisma.user.findUnique({ where: { id: decoded.id } });
 
     if (!user) {
       return next(new ErrorResponse('No user found with this token', 404));
     }
 
-    // Check if user account is active
     if (user.status !== 'active') {
       return next(new ErrorResponse('Account is not active', 403));
     }
 
-    // Check if user changed password after the token was issued
-    if (user.changedPasswordAfter(decoded.iat)) {
+    if (userService.changedPasswordAfter(user, decoded.iat)) {
       return next(new ErrorResponse('User recently changed password. Please log in again.', 401));
     }
 
-    // Update last active timestamp
-    user.updateLastActive();
+    userService.updateLastActive(user.id);
 
     req.user = user;
     next();
@@ -61,7 +56,6 @@ const authorize = (...roles) => {
       return next(new ErrorResponse('Not authorized to access this route', 401));
     }
 
-    // Check if any of the required roles match
     const hasRequiredRole = roles.some(role => {
       if (role === 'superadmin') return req.user.isSuperAdmin;
       if (role === 'admin') return req.user.isAdmin || req.user.isSuperAdmin;
@@ -153,47 +147,13 @@ const requireAdminRole = (...roles) => {
   };
 };
 
-// Verify user owns resource or is admin
-const ownerOrAdmin = (resourceModel, resourceIdParam = 'id') => {
-  return asyncHandler(async (req, res, next) => {
-    const resourceId = req.params[resourceIdParam];
-    
-    if (!resourceId) {
-      return next(new ErrorResponse('Resource ID is required', 400));
-    }
-
-    // Admin can access any resource
-    if (req.user.isAdmin) {
-      return next();
-    }
-
-    // Find the resource
-    const resource = await resourceModel.findById(resourceId);
-
-    if (!resource) {
-      return next(new ErrorResponse('Resource not found', 404));
-    }
-
-    // Check if user owns the resource
-    const ownerField = resource.owner || resource.user || resource.renter;
-    
-    if (!ownerField || ownerField.toString() !== req.user.id) {
-      return next(new ErrorResponse('Not authorized to access this resource', 403));
-    }
-
-    // Attach resource to request for use in controller
-    req.resource = resource;
-    next();
-  });
-};
-
 // Verify email is verified
 const requireEmailVerification = (req, res, next) => {
   if (!req.user) {
     return next(new ErrorResponse('Not authorized to access this route', 401));
   }
 
-  if (!req.user.verification.email.verified) {
+  if (!req.user.emailVerified) {
     return next(new ErrorResponse('Email verification required to access this route', 403));
   }
 
@@ -206,7 +166,7 @@ const requirePhoneVerification = (req, res, next) => {
     return next(new ErrorResponse('Not authorized to access this route', 401));
   }
 
-  if (!req.user.verification.phone.verified) {
+  if (!req.user.phoneVerified) {
     return next(new ErrorResponse('Phone verification required to access this route', 403));
   }
 
@@ -219,7 +179,7 @@ const requireFullVerification = (req, res, next) => {
     return next(new ErrorResponse('Not authorized to access this route', 401));
   }
 
-  if (!req.user.isFullyVerified) {
+  if (!userService.isFullyVerified(req.user)) {
     return next(new ErrorResponse('Full account verification required to access this route', 403));
   }
 
@@ -233,14 +193,11 @@ const requireSubscription = (planType = 'pro') => {
       return next(new ErrorResponse('Not authorized to access this route', 401));
     }
 
-    const subscription = req.user.subscription;
-
-    if (subscription.plan !== planType || subscription.status !== 'active') {
+    if (req.user.subscriptionPlan !== planType || req.user.subscriptionStatus !== 'active') {
       return next(new ErrorResponse(`${planType} subscription required to access this route`, 403));
     }
 
-    // Check if subscription has expired
-    if (subscription.endDate && subscription.endDate < new Date()) {
+    if (req.user.subscriptionEndDate && req.user.subscriptionEndDate < new Date()) {
       return next(new ErrorResponse('Subscription has expired', 403));
     }
 
@@ -261,18 +218,13 @@ const userRateLimit = (maxRequests = 100, windowMs = 15 * 60 * 1000) => {
     const now = Date.now();
     const windowStart = now - windowMs;
 
-    // Get user's request history
     let userRequests = requests.get(userId) || [];
-
-    // Filter out old requests
     userRequests = userRequests.filter(timestamp => timestamp > windowStart);
 
-    // Check if user has exceeded limit
     if (userRequests.length >= maxRequests) {
       return next(new ErrorResponse('Too many requests. Please try again later.', 429));
     }
 
-    // Add current request
     userRequests.push(now);
     requests.set(userId, userRequests);
 
@@ -282,35 +234,21 @@ const userRateLimit = (maxRequests = 100, windowMs = 15 * 60 * 1000) => {
 
 // Optional authentication (doesn't fail if no token)
 const optionalAuth = asyncHandler(async (req, res, next) => {
-  let token;
+  const token = getTokenFromRequest(req);
 
-  // Check for token in cookies first
-  if (req.cookies.accessToken && req.cookies.accessToken !== 'none') {
-    token = req.cookies.accessToken;
-  }
-  // Fallback to Authorization header
-  else if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-    token = req.headers.authorization.split(' ')[1];
-  }
-
-  // If no token, continue without user
   if (!token) {
     return next();
   }
 
   try {
-    // Verify token
     const decoded = jwt.verify(token, config.JWT_SECRET);
+    const user = await prisma.user.findUnique({ where: { id: decoded.id } });
 
-    // Get user from token
-    const user = await User.findById(decoded.id);
-
-    if (user && user.status === 'active' && !user.changedPasswordAfter(decoded.iat)) {
+    if (user && user.status === 'active' && !userService.changedPasswordAfter(user, decoded.iat)) {
       req.user = user;
-      user.updateLastActive();
+      userService.updateLastActive(user.id);
     }
   } catch (error) {
-    // Token is invalid, but don't fail the request
     console.log('Optional auth token verification failed:', error.message);
   }
 
@@ -325,7 +263,6 @@ module.exports = {
   adminOnly,
   superAdminOnly,
   requireAdminRole,
-  ownerOrAdmin,
   requireEmailVerification,
   requirePhoneVerification,
   requireFullVerification,

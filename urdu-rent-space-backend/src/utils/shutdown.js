@@ -1,19 +1,15 @@
-const mongoose = require('mongoose');
+const prisma = require('../config/prisma');
 const logger = require('./logger');
 
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10000;
-// mongoose.connection.close() won't abandon an in-flight connection attempt
-// — if SIGTERM arrives while still connecting, it waits for that attempt to
-// settle first, which is bounded by serverSelectionTimeoutMS (10s in
-// config/database.js), not by anything shutdown.js controls. Race it
-// against a short timeout instead of letting that push docker stop toward
-// its 10s grace period.
-const MONGO_CLOSE_TIMEOUT_MS = 3000;
+// Race the disconnect against a short timeout instead of letting a stuck
+// connection push `docker stop` toward its own grace period.
+const DB_CLOSE_TIMEOUT_MS = 3000;
 
-const closeMongoWithTimeout = () =>
+const closeDbWithTimeout = () =>
   Promise.race([
-    mongoose.connection.close(),
-    new Promise((resolve) => setTimeout(resolve, MONGO_CLOSE_TIMEOUT_MS))
+    prisma.$disconnect(),
+    new Promise((resolve) => setTimeout(resolve, DB_CLOSE_TIMEOUT_MS))
   ]);
 
 let shuttingDown = false;
@@ -43,9 +39,9 @@ const registerShutdown = ({ server, io }) => {
 
     server.close(async () => {
       try {
-        await closeMongoWithTimeout();
+        await closeDbWithTimeout();
       } catch (err) {
-        logger.error({ err: err.message }, 'Error closing MongoDB connection during shutdown');
+        logger.error({ err: err.message }, 'Error closing database connection during shutdown');
       } finally {
         clearTimeout(forceExitTimer);
         logger.info('Process terminated');
