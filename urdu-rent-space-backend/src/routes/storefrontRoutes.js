@@ -3,24 +3,34 @@ const router = express.Router();
 const slugify = require('slugify');
 const { protect, ownerOnly } = require('../middleware/auth');
 const asyncHandler = require('../middleware/asyncHandler');
-const User = require('../models/User');
-const Listing = require('../models/Listing');
+const prisma = require('../config/prisma');
+const { LISTING_CARD_INCLUDE, serializeListing } = require('../services/listingService');
 
 // Pro and Business tiers both get the storefront/brand page — see
 // "Storefront/brand page" in docs/redesign/02-subscription-tiers.md. Checked
 // against the live plan id rather than the cached features blob, same
 // pattern as the business-plan gate on listing bulk upload.
 const STOREFRONT_PLANS = ['pro', 'business'];
-const isStorefrontEligible = (user) => STOREFRONT_PLANS.includes(user.subscription?.plan);
+const isStorefrontEligible = (user) => STOREFRONT_PLANS.includes(user.subscriptionPlan);
+
+const serializeStorefront = (user) => ({
+  enabled: user.storefrontEnabled,
+  slug: user.storefrontSlug,
+  name: user.storefrontName,
+  tagline: user.storefrontTagline,
+  description: user.storefrontDescription,
+  logoUrl: user.storefrontLogoUrl,
+  bannerUrl: user.storefrontBannerUrl
+});
 
 // @route   GET /api/v1/storefront/me/settings
 // @desc    Get the current owner's storefront config + eligibility
 // @access  Private (owner)
 router.get('/me/settings', protect, ownerOnly, asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id);
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
   res.json({
     success: true,
-    data: { storefront: user.storefront, eligible: isStorefrontEligible(user) }
+    data: { storefront: serializeStorefront(user), eligible: isStorefrontEligible(user) }
   });
 }));
 
@@ -28,7 +38,7 @@ router.get('/me/settings', protect, ownerOnly, asyncHandler(async (req, res) => 
 // @desc    Create or update the current owner's storefront page
 // @access  Private (owner, Pro/Business plan)
 router.put('/', protect, ownerOnly, asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id);
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
   if (!isStorefrontEligible(user)) {
     return res.status(403).json({
       success: false,
@@ -45,49 +55,63 @@ router.put('/', protect, ownerOnly, asyncHandler(async (req, res) => {
     if (!slug) {
       return res.status(400).json({ success: false, message: 'Invalid storefront URL' });
     }
-    const existing = await User.findOne({ 'storefront.slug': slug, _id: { $ne: user._id } });
+    const existing = await prisma.user.findFirst({ where: { storefrontSlug: slug, id: { not: user.id } } });
     if (existing) {
       return res.status(400).json({ success: false, message: 'That storefront URL is already taken' });
     }
-  } else if (!user.storefront?.slug) {
-    slug = slugify(`${user.fullName}-${user._id.toString().slice(-6)}`, { lower: true, strict: true });
+  } else if (!user.storefrontSlug) {
+    slug = slugify(`${user.fullName}-${user.id.slice(-6)}`, { lower: true, strict: true });
   }
 
-  user.storefront = {
-    ...(user.storefront?.toObject ? user.storefront.toObject() : user.storefront),
-    ...(slug && { slug }),
-    ...(name !== undefined && { name }),
-    ...(tagline !== undefined && { tagline }),
-    ...(description !== undefined && { description }),
-    ...(logoUrl !== undefined && { logoUrl }),
-    ...(bannerUrl !== undefined && { bannerUrl }),
-    ...(enabled !== undefined && { enabled })
-  };
+  const data = {};
+  if (slug) data.storefrontSlug = slug;
+  if (name !== undefined) data.storefrontName = name;
+  if (tagline !== undefined) data.storefrontTagline = tagline;
+  if (description !== undefined) data.storefrontDescription = description;
+  if (logoUrl !== undefined) data.storefrontLogoUrl = logoUrl;
+  if (bannerUrl !== undefined) data.storefrontBannerUrl = bannerUrl;
+  if (enabled !== undefined) data.storefrontEnabled = enabled;
 
-  await user.save();
-  res.json({ success: true, data: user.storefront });
+  const updated = await prisma.user.update({ where: { id: user.id }, data });
+  res.json({ success: true, data: serializeStorefront(updated) });
 }));
 
 // @route   GET /api/v1/storefront/:slug
 // @desc    Public storefront page — owner branding + their active listings
 // @access  Public
 router.get('/:slug', asyncHandler(async (req, res) => {
-  const owner = await User.findOne({ 'storefront.slug': req.params.slug, 'storefront.enabled': true })
-    .select('fullName avatar storefront rating createdAt');
+  const owner = await prisma.user.findFirst({
+    where: { storefrontSlug: req.params.slug, storefrontEnabled: true },
+    select: {
+      fullName: true, avatarUrl: true, avatarPublicId: true,
+      ratingAverage: true, ratingCount: true, createdAt: true,
+      storefrontSlug: true, storefrontName: true, storefrontTagline: true,
+      storefrontDescription: true, storefrontLogoUrl: true, storefrontBannerUrl: true, storefrontEnabled: true,
+      id: true
+    }
+  });
 
   if (!owner) {
     return res.status(404).json({ success: false, message: 'Storefront not found' });
   }
 
-  const listings = await Listing.find({ owner: owner._id, status: 'active' })
-    .sort({ featured: -1, createdAt: -1 });
+  const listings = await prisma.listing.findMany({
+    where: { ownerId: owner.id, status: 'active' },
+    orderBy: [{ featured: 'desc' }, { createdAt: 'desc' }],
+    include: LISTING_CARD_INCLUDE
+  });
 
   res.json({
     success: true,
     data: {
-      storefront: owner.storefront,
-      owner: { fullName: owner.fullName, avatar: owner.avatar, rating: owner.rating, memberSince: owner.createdAt },
-      listings
+      storefront: serializeStorefront(owner),
+      owner: {
+        fullName: owner.fullName,
+        avatar: { public_id: owner.avatarPublicId, url: owner.avatarUrl },
+        rating: { average: owner.ratingAverage, count: owner.ratingCount },
+        memberSince: owner.createdAt
+      },
+      listings: listings.map(serializeListing)
     }
   });
 }));

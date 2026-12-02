@@ -2,39 +2,51 @@ const express = require('express');
 const router = express.Router();
 const { protect, ownerOnly } = require('../middleware/auth');
 const asyncHandler = require('../middleware/asyncHandler');
-const User = require('../models/User');
-const Organization = require('../models/Organization');
+const prisma = require('../config/prisma');
 
 // Plan id is checked directly against the user's live subscription rather
 // than the (possibly stale, lazily-synced) cached features blob — same
 // pattern as the business-plan gate in listingRoutes.js's bulk-upload route.
-const isBusinessPlan = (user) => user.subscription?.plan === 'business';
+const isBusinessPlan = (user) => user.subscriptionPlan === 'business';
+
+const ORG_INCLUDE = {
+  owner: { select: { id: true, fullName: true, email: true } },
+  memberships: {
+    include: { user: { select: { id: true, fullName: true, email: true, phone: true } } }
+  }
+};
+
+const serializeOrg = (org) => ({
+  id: org.id,
+  name: org.name,
+  owner: org.owner,
+  createdAt: org.createdAt,
+  members: org.memberships.map((m) => ({ user: m.user, role: m.role, addedAt: m.addedAt }))
+});
 
 const getOrCreateOrganization = async (user) => {
-  let org = await Organization.findOne({ owner: user._id });
+  let org = await prisma.organization.findUnique({ where: { ownerId: user.id }, include: ORG_INCLUDE });
   if (!org) {
-    org = await Organization.create({ name: `${user.fullName}'s Team`, owner: user._id, members: [] });
-    user.organization = { id: org._id, role: 'owner' };
-    await user.save();
+    org = await prisma.organization.create({
+      data: { name: `${user.fullName}'s Team`, ownerId: user.id },
+      include: ORG_INCLUDE
+    });
+    await prisma.user.update({ where: { id: user.id }, data: { organizationId: org.id, organizationRole: 'owner' } });
   }
   return org;
 };
-
-const populateOrg = (query) => query
-  .populate('owner', 'fullName email')
-  .populate('members.user', 'fullName email phone');
 
 // @route   GET /api/v1/organizations/me
 // @desc    Get the current user's team (as owner or member); auto-creates
 //          the organization for a Business-plan owner on first visit.
 // @access  Private (owner role)
 router.get('/me', protect, ownerOnly, asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id);
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
-  if (user.organization?.id) {
-    const org = await populateOrg(Organization.findById(user.organization.id));
+  if (user.organizationId) {
+    const org = await prisma.organization.findUnique({ where: { id: user.organizationId }, include: ORG_INCLUDE });
     if (org) {
-      return res.json({ success: true, data: { organization: org, myRole: user.organization.role } });
+      return res.json({ success: true, data: { organization: serializeOrg(org), myRole: user.organizationRole } });
     }
   }
 
@@ -47,8 +59,7 @@ router.get('/me', protect, ownerOnly, asyncHandler(async (req, res) => {
   }
 
   const org = await getOrCreateOrganization(user);
-  const populated = await populateOrg(Organization.findById(org._id));
-  res.json({ success: true, data: { organization: populated, myRole: 'owner' } });
+  res.json({ success: true, data: { organization: serializeOrg(org), myRole: 'owner' } });
 }));
 
 // @route   POST /api/v1/organizations/members
@@ -60,7 +71,7 @@ router.post('/members', protect, ownerOnly, asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, message: 'Email is required' });
   }
 
-  const user = await User.findById(req.user._id);
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
   if (!isBusinessPlan(user)) {
     return res.status(403).json({
       success: false,
@@ -71,28 +82,27 @@ router.post('/members', protect, ownerOnly, asyncHandler(async (req, res) => {
 
   const org = await getOrCreateOrganization(user);
 
-  const invitee = await User.findOne({ email: email.toLowerCase().trim() });
+  const invitee = await prisma.user.findUnique({ where: { email: email.toLowerCase().trim() } });
   if (!invitee) {
     return res.status(404).json({
       success: false,
       message: 'No registered user found with that email. They need to sign up first.'
     });
   }
-  if (invitee._id.toString() === user._id.toString()) {
+  if (invitee.id === user.id) {
     return res.status(400).json({ success: false, message: "You're already the team owner." });
   }
-  if (invitee.organization?.id) {
+  if (invitee.organizationId) {
     return res.status(400).json({ success: false, message: 'That user already belongs to a team.' });
   }
 
-  org.members.push({ user: invitee._id, role: 'staff' });
-  await org.save();
+  await prisma.$transaction([
+    prisma.organizationMember.create({ data: { organizationId: org.id, userId: invitee.id, role: 'staff' } }),
+    prisma.user.update({ where: { id: invitee.id }, data: { organizationId: org.id, organizationRole: 'staff' } })
+  ]);
 
-  invitee.organization = { id: org._id, role: 'staff' };
-  await invitee.save();
-
-  const populated = await populateOrg(Organization.findById(org._id));
-  res.json({ success: true, message: `${invitee.fullName} added to your team`, data: populated });
+  const populated = await prisma.organization.findUnique({ where: { id: org.id }, include: ORG_INCLUDE });
+  res.json({ success: true, message: `${invitee.fullName} added to your team`, data: serializeOrg(populated) });
 }));
 
 // @route   PUT /api/v1/organizations/members/:userId
@@ -104,19 +114,22 @@ router.put('/members/:userId', protect, ownerOnly, asyncHandler(async (req, res)
     return res.status(400).json({ success: false, message: 'Role must be admin or staff' });
   }
 
-  const org = await Organization.findOne({ owner: req.user._id });
+  const org = await prisma.organization.findUnique({ where: { ownerId: req.user.id } });
   if (!org) {
     return res.status(404).json({ success: false, message: 'Organization not found' });
   }
 
-  const member = org.members.find((m) => m.user.toString() === req.params.userId);
-  if (!member) {
+  const membership = await prisma.organizationMember.findUnique({
+    where: { organizationId_userId: { organizationId: org.id, userId: req.params.userId } }
+  });
+  if (!membership) {
     return res.status(404).json({ success: false, message: 'Member not found' });
   }
 
-  member.role = role;
-  await org.save();
-  await User.findByIdAndUpdate(req.params.userId, { 'organization.role': role });
+  await prisma.$transaction([
+    prisma.organizationMember.update({ where: { id: membership.id }, data: { role } }),
+    prisma.user.update({ where: { id: req.params.userId }, data: { organizationRole: role } })
+  ]);
 
   res.json({ success: true, message: 'Member role updated' });
 }));
@@ -125,19 +138,22 @@ router.put('/members/:userId', protect, ownerOnly, asyncHandler(async (req, res)
 // @desc    Remove a team member
 // @access  Private (organization owner only)
 router.delete('/members/:userId', protect, ownerOnly, asyncHandler(async (req, res) => {
-  const org = await Organization.findOne({ owner: req.user._id });
+  const org = await prisma.organization.findUnique({ where: { ownerId: req.user.id } });
   if (!org) {
     return res.status(404).json({ success: false, message: 'Organization not found' });
   }
 
-  const before = org.members.length;
-  org.members = org.members.filter((m) => m.user.toString() !== req.params.userId);
-  if (org.members.length === before) {
+  const membership = await prisma.organizationMember.findUnique({
+    where: { organizationId_userId: { organizationId: org.id, userId: req.params.userId } }
+  });
+  if (!membership) {
     return res.status(404).json({ success: false, message: 'Member not found' });
   }
-  await org.save();
 
-  await User.findByIdAndUpdate(req.params.userId, { $unset: { organization: 1 } });
+  await prisma.$transaction([
+    prisma.organizationMember.delete({ where: { id: membership.id } }),
+    prisma.user.update({ where: { id: req.params.userId }, data: { organizationId: null, organizationRole: null } })
+  ]);
 
   res.json({ success: true, message: 'Member removed' });
 }));
