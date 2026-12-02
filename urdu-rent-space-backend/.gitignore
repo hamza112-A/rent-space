@@ -129,6 +129,7 @@ temp-uploads/
 
 # Database dumps
 *.sql
+!prisma/migrations/**/*.sql
 *.db
 *.sqlite
 
@@ -151,3 +152,4 @@ ecosystem.config.js
 # Local development
 .local/
 local.json
+/src/generated/prisma
