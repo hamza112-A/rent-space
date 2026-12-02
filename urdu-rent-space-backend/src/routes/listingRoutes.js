@@ -1,18 +1,21 @@
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
+const crypto = require('crypto');
+const { ListingCategory, City } = require('@prisma/client');
 const { protect, optionalAuth, ownerOnly } = require('../middleware/auth');
-const Listing = require('../models/Listing');
-const User = require('../models/User');
-const Payment = require('../models/Payment');
+const prisma = require('../config/prisma');
+const userService = require('../services/userService');
+const {
+  LISTING_DETAIL_INCLUDE, LISTING_CARD_INCLUDE, serializeListing,
+  derivePricingTiers, generateSlug, buildListingData
+} = require('../services/listingService');
 const asyncHandler = require('../middleware/asyncHandler');
 const { upload } = require('../middleware/upload');
 const { uploadToCloudinary } = require('../services/uploadService');
 const { getSafetyGuidelinesForCategory, getDefaultDisclaimers } = require('../utils/safetyGuidelines');
-const { escapeRegex } = require('../utils/validation');
 const { parseCsv } = require('../utils/csv');
 const { FEATURED_BOOST } = require('../config/subscriptionPlans');
-const Organization = require('../models/Organization');
 const config = require('../config/env');
 const stripe = require('stripe')(config.STRIPE_SECRET_KEY);
 
@@ -23,25 +26,37 @@ const stripe = require('stripe')(config.STRIPE_SECRET_KEY);
 // against/benefits from the owner's plan) with `createdBy` recording who
 // actually made it.
 const resolveEffectiveOwner = async (actingUser) => {
-  if (!actingUser.organization?.id) {
-    return { ownerId: actingUser._id, createdBy: undefined, billingUser: actingUser };
+  if (!actingUser.organizationId) {
+    return { ownerId: actingUser.id, createdBy: undefined, billingUser: actingUser };
   }
-  const org = await Organization.findById(actingUser.organization.id);
-  if (!org || org.owner.toString() === actingUser._id.toString()) {
-    return { ownerId: actingUser._id, createdBy: undefined, billingUser: actingUser };
+  const org = await prisma.organization.findUnique({ where: { id: actingUser.organizationId } });
+  if (!org || org.ownerId === actingUser.id) {
+    return { ownerId: actingUser.id, createdBy: undefined, billingUser: actingUser };
   }
-  const billingUser = await User.findById(org.owner);
-  return { ownerId: org.owner, createdBy: actingUser._id, billingUser };
+  const billingUser = await prisma.user.findUnique({ where: { id: org.ownerId } });
+  return { ownerId: org.ownerId, createdBy: actingUser.id, billingUser };
 };
 
 const canManageListing = async (user, listing) => {
-  if (listing.owner.toString() === user._id.toString()) return true;
+  if (listing.ownerId === user.id) return true;
   if (user.isAdmin || user.isSuperAdmin) return true;
-  if (user.organization?.id) {
-    const org = await Organization.findById(user.organization.id);
-    if (org && org.owner.toString() === listing.owner.toString()) return true;
+  if (user.organizationId) {
+    const org = await prisma.organization.findUnique({ where: { id: user.organizationId } });
+    if (org && org.ownerId === listing.ownerId) return true;
   }
   return false;
+};
+
+const ownerSummary = (owner) => owner && {
+  id: owner.id,
+  fullName: owner.fullName,
+  profileImage: owner.avatarUrl,
+  phone: owner.phone,
+  role: owner.role,
+  createdAt: owner.createdAt,
+  verificationLevel: userService.verificationLevel(owner),
+  isEmailVerified: owner.emailVerified,
+  isPhoneVerified: owner.phoneVerified
 };
 
 // CSV bulk listing upload (Business tier only) — separate multer instance
@@ -74,37 +89,55 @@ const applyFeaturedBoost = async (listing) => {
   const featuredUntil = new Date(base);
   featuredUntil.setDate(featuredUntil.getDate() + FEATURED_BOOST.days);
 
-  listing.featured = true;
-  listing.featuredUntil = featuredUntil;
-  await listing.save();
-  return listing;
+  return prisma.listing.update({
+    where: { id: listing.id },
+    data: { featured: true, featuredUntil },
+    include: LISTING_DETAIL_INCLUDE
+  });
 };
+
+const uploadListingImages = async (files, startOrder = 0) => Promise.all(files.map(async (file, index) => {
+  try {
+    if (config.CLOUDINARY_CLOUD_NAME && config.CLOUDINARY_API_KEY) {
+      const result = await uploadToCloudinary(file.buffer, { folder: 'listings', width: 1200, height: 800 });
+      return { publicId: result.public_id, url: result.secure_url, order: startOrder + index };
+    }
+    // Fallback: base64 data URL (dev without Cloudinary configured)
+    const base64 = file.buffer.toString('base64');
+    return { publicId: `local_${Date.now()}_${index}`, url: `data:${file.mimetype};base64,${base64}`, order: startOrder + index };
+  } catch (error) {
+    console.error('Image upload error:', error);
+    const base64 = file.buffer.toString('base64');
+    return { publicId: `local_${Date.now()}_${index}`, url: `data:${file.mimetype};base64,${base64}`, order: startOrder + index };
+  }
+}));
 
 // @route   POST /api/v1/listings/:id/favorite
 // @desc    Toggle the current user's favorite/saved status for a listing
 // @access  Private
 router.post('/:id/favorite', protect, asyncHandler(async (req, res) => {
-  const listing = await Listing.findById(req.params.id);
+  const listing = await prisma.listing.findUnique({ where: { id: req.params.id } });
   if (!listing) {
     return res.status(404).json({ success: false, message: 'Listing not found' });
   }
 
-  const user = await User.findById(req.user._id);
-  const idx = user.favorites.findIndex((id) => id.toString() === listing._id.toString());
+  const key = { userId_listingId: { userId: req.user.id, listingId: listing.id } };
+  const existing = await prisma.userFavorite.findUnique({ where: key });
   let favorited;
-  if (idx === -1) {
-    user.favorites.push(listing._id);
-    listing.stats.favorites += 1;
+
+  if (!existing) {
+    await prisma.$transaction([
+      prisma.userFavorite.create({ data: { userId: req.user.id, listingId: listing.id } }),
+      prisma.listing.update({ where: { id: listing.id }, data: { statsFavorites: { increment: 1 } } })
+    ]);
     favorited = true;
   } else {
-    user.favorites.splice(idx, 1);
-    listing.stats.favorites = Math.max(0, listing.stats.favorites - 1);
+    await prisma.$transaction([
+      prisma.userFavorite.delete({ where: key }),
+      prisma.listing.update({ where: { id: listing.id }, data: { statsFavorites: { decrement: 1 } } })
+    ]);
     favorited = false;
   }
-  await Promise.all([
-    user.save({ validateBeforeSave: false }),
-    listing.save({ validateBeforeSave: false })
-  ]);
 
   res.json({ success: true, data: { favorited } });
 }));
@@ -113,11 +146,11 @@ router.post('/:id/favorite', protect, asyncHandler(async (req, res) => {
 // @desc    Get the current user's saved/favorited listings
 // @access  Private
 router.get('/favorites', protect, asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id).populate({
-    path: 'favorites',
-    select: 'title images pricing location status featured stats createdAt'
+  const favorites = await prisma.userFavorite.findMany({
+    where: { userId: req.user.id },
+    include: { listing: { include: LISTING_CARD_INCLUDE } }
   });
-  res.json({ success: true, data: user.favorites || [] });
+  res.json({ success: true, data: favorites.map((f) => serializeListing(f.listing)) });
 }));
 
 // @route   PUT /api/v1/listings/:id/renew (MUST be before /:id)
@@ -126,7 +159,7 @@ router.get('/favorites', protect, asyncHandler(async (req, res) => {
 //          docs/redesign/04-my-listings.md's expiry warning.
 // @access  Private (owner of the listing)
 router.put('/:id/renew', protect, ownerOnly, asyncHandler(async (req, res) => {
-  const listing = await Listing.findById(req.params.id);
+  const listing = await prisma.listing.findUnique({ where: { id: req.params.id } });
   if (!listing) {
     return res.status(404).json({ success: false, message: 'Listing not found' });
   }
@@ -134,24 +167,25 @@ router.put('/:id/renew', protect, ownerOnly, asyncHandler(async (req, res) => {
     return res.status(403).json({ success: false, message: 'Not authorized' });
   }
 
-  const owner = await User.findById(listing.owner);
-  const listingDuration = owner.subscription?.listingDuration ?? 720;
+  const owner = await prisma.user.findUnique({ where: { id: listing.ownerId } });
+  const listingDuration = owner.subscriptionListingDurationHrs ?? 720;
 
+  const data = {};
   if (listingDuration !== -1) {
     const base = listing.expiresAt && listing.expiresAt > new Date() ? listing.expiresAt : new Date();
     const newExpiry = new Date(base);
     newExpiry.setHours(newExpiry.getHours() + listingDuration);
-    listing.expiresAt = newExpiry;
+    data.expiresAt = newExpiry;
   } else {
-    listing.expiresAt = null;
+    data.expiresAt = null;
   }
 
   if (listing.status === 'expired') {
-    listing.status = 'active';
+    data.status = 'active';
   }
-  await listing.save();
 
-  res.json({ success: true, data: listing });
+  const updated = await prisma.listing.update({ where: { id: listing.id }, data, include: LISTING_DETAIL_INCLUDE });
+  res.json({ success: true, data: serializeListing(updated) });
 }));
 
 // @route   GET /api/v1/listings/safety-guidelines/:category
@@ -159,172 +193,165 @@ router.put('/:id/renew', protect, ownerOnly, asyncHandler(async (req, res) => {
 // @access  Public
 router.get('/safety-guidelines/:category', asyncHandler(async (req, res) => {
   const { category } = req.params;
-  
+
   const guidelines = getSafetyGuidelinesForCategory(category);
   const disclaimers = getDefaultDisclaimers(category);
-  
+
   res.json({
     success: true,
-    data: {
-      safetyGuidelines: {
-        categorySpecific: guidelines
-      },
-      disclaimers
-    }
+    data: { safetyGuidelines: { categorySpecific: guidelines }, disclaimers }
   });
 }));
 
 // @route   GET /api/v1/listings/user/my-listings (MUST be before /:id)
 // Only owners can have listings
 router.get('/user/my-listings', protect, ownerOnly, asyncHandler(async (req, res) => {
-  const actingUser = await User.findById(req.user._id);
+  const actingUser = await prisma.user.findUnique({ where: { id: req.user.id } });
   const { ownerId } = await resolveEffectiveOwner(actingUser);
-  const listings = await Listing.find({ owner: ownerId }).sort({ createdAt: -1 });
-  res.json({ success: true, data: listings });
+  const listings = await prisma.listing.findMany({
+    where: { ownerId },
+    orderBy: { createdAt: 'desc' },
+    include: LISTING_CARD_INCLUDE
+  });
+  res.json({ success: true, data: listings.map(serializeListing) });
 }));
 
 // @route   GET /api/v1/listings
 router.get('/', optionalAuth, asyncHandler(async (req, res) => {
   const { category, subcategory, city, location, minPrice, maxPrice, verified, instantBook, minRating, search, query, sort, page = 1, limit = 10 } = req.query;
-  
+
   // Lazily clear expired boosts so `featured` stays accurate without a cron
   // job — same lazy-sync pattern used for subscription plan details.
-  await Listing.updateMany(
-    { featured: true, featuredUntil: { $lt: new Date() } },
-    { $set: { featured: false } }
-  );
+  await prisma.listing.updateMany({
+    where: { featured: true, featuredUntil: { lt: new Date() } },
+    data: { featured: false }
+  });
 
-  const dbQuery = { status: 'active' };
+  const where = { status: 'active' };
+  const andConditions = [];
 
-  if (category) dbQuery.category = category;
-  if (subcategory) dbQuery.subcategory = subcategory;
-  if (verified === 'true') dbQuery.verified = true;
-  if (instantBook === 'true') dbQuery['availability.instantBook'] = true;
-  if (minRating) dbQuery['rating.average'] = { $gte: Number(minRating) };
+  if (category) where.category = category;
+  if (subcategory) where.subcategory = subcategory;
+  if (verified === 'true') where.verified = true;
+  if (instantBook === 'true') where.availabilityInstantBook = true;
+  if (minRating) where.ratingAverage = { gte: Number(minRating) };
 
-  // Handle location search (city or area)
-  if (city || location) {
-    const locationSearch = escapeRegex(city || location);
-    dbQuery.$or = dbQuery.$or || [];
-    dbQuery.$or.push(
-      { 'location.city': new RegExp(locationSearch, 'i') },
-      { 'location.area': new RegExp(locationSearch, 'i') }
-    );
+  // `location.city` used to be a free-text substring match against a Mongo
+  // string enum; Postgres enums only support equality, so an exact (case-
+  // insensitive) city match is combined with a substring match against the
+  // free-text area field instead.
+  const cityOrLocation = city || location;
+  if (cityOrLocation) {
+    const term = String(cityOrLocation).trim();
+    const orGroup = [{ locationArea: { contains: term, mode: 'insensitive' } }];
+    const matchedCity = Object.values(City).find((c) => c.toLowerCase() === term.toLowerCase());
+    if (matchedCity) orGroup.push({ locationCity: matchedCity });
+    andConditions.push({ OR: orGroup });
   }
-  
+
   if (minPrice || maxPrice) {
-    dbQuery['pricing.daily'] = {};
-    if (minPrice) dbQuery['pricing.daily'].$gte = Number(minPrice);
-    if (maxPrice) dbQuery['pricing.daily'].$lte = Number(maxPrice);
+    where.pricingDaily = {};
+    if (minPrice) where.pricingDaily.gte = Number(minPrice);
+    if (maxPrice) where.pricingDaily.lte = Number(maxPrice);
   }
-  
-  // Handle search query (supports both 'search' and 'query' params)
-  const searchTerm = escapeRegex(search || query);
+
+  const searchTerm = search || query;
   if (searchTerm) {
-    const searchConditions = [
-      { title: new RegExp(searchTerm, 'i') },
-      { titleUrdu: new RegExp(searchTerm, 'i') },
-      { description: new RegExp(searchTerm, 'i') }
-    ];
-    
-    if (dbQuery.$or) {
-      // If we already have $or conditions (from location), use $and to combine
-      dbQuery.$and = [
-        { $or: dbQuery.$or },
-        { $or: searchConditions }
-      ];
-      delete dbQuery.$or;
-    } else {
-      dbQuery.$or = searchConditions;
-    }
+    andConditions.push({
+      OR: [
+        { title: { contains: searchTerm, mode: 'insensitive' } },
+        { titleUrdu: { contains: searchTerm, mode: 'insensitive' } },
+        { description: { contains: searchTerm, mode: 'insensitive' } }
+      ]
+    });
   }
+
+  if (andConditions.length) where.AND = andConditions;
 
   // Featured listings (active boosts, from tier credits or a la carte
   // purchase — see docs/redesign/01-business-model.md) always rank first,
   // then the requested sort breaks ties within each group.
   const sortOptions = {
-    'newest': { featured: -1, createdAt: -1 },
-    'price_low': { featured: -1, 'pricing.daily': 1 },
-    'price_high': { featured: -1, 'pricing.daily': -1 },
-    'rating': { featured: -1, 'rating.average': -1 }
+    newest: [{ featured: 'desc' }, { createdAt: 'desc' }],
+    price_low: [{ featured: 'desc' }, { pricingDaily: 'asc' }],
+    price_high: [{ featured: 'desc' }, { pricingDaily: 'desc' }],
+    rating: [{ featured: 'desc' }, { ratingAverage: 'desc' }]
   };
 
-  const listings = await Listing.find(dbQuery)
-    .populate('owner', 'fullName profileImage verificationLevel')
-    .sort(sortOptions[sort] || sortOptions.newest)
-    .skip((page - 1) * limit)
-    .limit(Number(limit));
-
-  const total = await Listing.countDocuments(dbQuery);
+  const [listings, total] = await Promise.all([
+    prisma.listing.findMany({
+      where,
+      orderBy: sortOptions[sort] || sortOptions.newest,
+      skip: (page - 1) * limit,
+      take: Number(limit),
+      include: {
+        images: { orderBy: { order: 'asc' } },
+        owner: { select: { id: true, fullName: true, avatarUrl: true, emailVerified: true, phoneVerified: true, identityVerified: true, biometricVerified: true } }
+      }
+    }),
+    prisma.listing.count({ where })
+  ]);
 
   res.json({
     success: true,
-    data: listings,
+    data: listings.map((l) => ({
+      ...serializeListing(l),
+      owner: l.owner && { id: l.owner.id, fullName: l.owner.fullName, profileImage: l.owner.avatarUrl, verificationLevel: userService.verificationLevel(l.owner) }
+    })),
     pagination: { page: Number(page), limit: Number(limit), total, pages: Math.ceil(total / limit) }
   });
 }));
 
 // @route   GET /api/v1/listings/:id
 router.get('/:id', optionalAuth, asyncHandler(async (req, res) => {
-  const listing = await Listing.findById(req.params.id)
-    .populate({
-      path: 'owner',
-      select: 'fullName profileImage phone createdAt verification role',
-    });
-  
+  const listing = await prisma.listing.findUnique({
+    where: { id: req.params.id },
+    include: {
+      ...LISTING_DETAIL_INCLUDE,
+      owner: {
+        select: {
+          id: true, fullName: true, avatarUrl: true, phone: true, createdAt: true, role: true,
+          emailVerified: true, phoneVerified: true, identityVerified: true, biometricVerified: true
+        }
+      }
+    }
+  });
+
   if (!listing) {
     return res.status(404).json({ success: false, message: 'Listing not found' });
   }
 
-  // Increment views
-  listing.stats.views += 1;
-  await listing.save({ validateBeforeSave: false });
+  const updated = await prisma.listing.update({
+    where: { id: listing.id },
+    data: { statsViews: { increment: 1 } },
+    include: {
+      ...LISTING_DETAIL_INCLUDE,
+      owner: {
+        select: {
+          id: true, fullName: true, avatarUrl: true, phone: true, createdAt: true, role: true,
+          emailVerified: true, phoneVerified: true, identityVerified: true, biometricVerified: true
+        }
+      }
+    }
+  });
 
-  // Convert to object to include virtuals and add computed fields
-  const listingObj = listing.toObject();
-  
-  // Add owner verification info
-  if (listingObj.owner) {
-    const owner = listingObj.owner;
-    const verification = owner.verification || {};
-    
-    // Calculate verification level
-    let level = 0;
-    if (verification.email?.verified) level++;
-    if (verification.phone?.verified) level++;
-    if (verification.identity?.verified) level++;
-    if (verification.biometric?.verified) level++;
-    
-    owner.verificationLevel = level === 4 ? 'Fully Verified' : 
-                              level >= 2 ? 'Verified' : 
-                              level === 1 ? 'Basic' : 'Unverified';
-    owner.isEmailVerified = verification.email?.verified || false;
-    owner.isPhoneVerified = verification.phone?.verified || false;
-    
-    // Remove sensitive verification details
-    delete owner.verification;
-  }
-
-  res.json({ success: true, data: listingObj });
+  res.json({ success: true, data: { ...serializeListing(updated), owner: ownerSummary(updated.owner) } });
 }));
 
 // @route   POST /api/v1/listings
 // Only owners can create listings
 router.post('/', protect, ownerOnly, upload.array('images', 10), asyncHandler(async (req, res) => {
-
   // Get user's subscription info — Business-tier team members share the
   // organization owner's plan and listing pool (see resolveEffectiveOwner).
-  const actingUser = await User.findById(req.user._id);
+  const actingUser = await prisma.user.findUnique({ where: { id: req.user.id } });
   const { ownerId, createdBy, billingUser } = await resolveEffectiveOwner(actingUser);
-  const subscription = billingUser.subscription;
 
   // Check listing limits
-  const activeListings = await Listing.countDocuments({
-    owner: ownerId,
-    status: { $in: ['active', 'pending'] }
+  const activeListings = await prisma.listing.count({
+    where: { ownerId, status: { in: ['active', 'pending'] } }
   });
 
-  const maxListings = subscription.maxListings || 5;
+  const maxListings = billingUser.subscriptionMaxListings || 5;
   if (maxListings !== -1 && activeListings >= maxListings) {
     return res.status(403).json({
       success: false,
@@ -335,104 +362,57 @@ router.post('/', protect, ownerOnly, upload.array('images', 10), asyncHandler(as
 
   // Parse JSON fields that were stringified in FormData
   const jsonFields = ['location', 'pricing', 'availability', 'policies', 'specifications'];
-  jsonFields.forEach(field => {
+  jsonFields.forEach((field) => {
     if (req.body[field] && typeof req.body[field] === 'string') {
-      try {
-        req.body[field] = JSON.parse(req.body[field]);
-      } catch (e) {
-        // Keep as string if parsing fails
-      }
+      try { req.body[field] = JSON.parse(req.body[field]); } catch (e) { /* keep as string */ }
     }
   });
 
-  req.body.owner = ownerId;
-  if (createdBy) req.body.createdBy = createdBy;
-  req.body.ownerPlan = subscription.plan || 'free';
-  // Publish immediately rather than sitting in the 'pending' admin-approval
-  // queue (schema default) — admins can still suspend/reject after the fact
-  // via the existing moderation endpoints.
-  req.body.status = 'active';
-  
-  // Set expiration based on subscription plan
-  const listingDuration = subscription.listingDuration || 48; // hours
+  const data = buildListingData(req.body);
+  data.ownerId = ownerId;
+  if (createdBy) data.createdById = createdBy;
+  data.ownerPlan = billingUser.subscriptionPlan || 'free';
+  data.status = 'active';
+
+  const listingDuration = billingUser.subscriptionListingDurationHrs || 48;
   if (listingDuration !== -1) {
     const expiresAt = new Date();
     expiresAt.setHours(expiresAt.getHours() + listingDuration);
-    req.body.expiresAt = expiresAt;
+    data.expiresAt = expiresAt;
   } else {
-    req.body.expiresAt = null; // Never expires for premium
-  }
-  
-  // Handle uploaded files - upload to Cloudinary
-  if (req.files?.length) {
-    const uploadPromises = req.files.map(async (file, index) => {
-      try {
-        // Try Cloudinary upload
-        if (config.CLOUDINARY_CLOUD_NAME && config.CLOUDINARY_API_KEY) {
-          const result = await uploadToCloudinary(file.buffer, {
-            folder: 'listings',
-            width: 1200,
-            height: 800
-          });
-          return {
-            public_id: result.public_id,
-            url: result.secure_url,
-            order: index
-          };
-        } else {
-          // Fallback: Convert to base64 data URL (for development without Cloudinary)
-          const base64 = file.buffer.toString('base64');
-          const dataUrl = `data:${file.mimetype};base64,${base64}`;
-          return {
-            public_id: `local_${Date.now()}_${index}`,
-            url: dataUrl,
-            order: index
-          };
-        }
-      } catch (error) {
-        console.error('Image upload error:', error);
-        // Fallback to base64 on error
-        const base64 = file.buffer.toString('base64');
-        const dataUrl = `data:${file.mimetype};base64,${base64}`;
-        return {
-          public_id: `local_${Date.now()}_${index}`,
-          url: dataUrl,
-          order: index
-        };
-      }
-    });
-    
-    const uploadedImages = await Promise.all(uploadPromises);
-    req.body.images = uploadedImages.filter(img => img !== null);
-  }
-  
-  // Handle mock image URLs from frontend (temporary)
-  if (req.body.imageUrls) {
-    try {
-      const imageUrls = typeof req.body.imageUrls === 'string' 
-        ? JSON.parse(req.body.imageUrls) 
-        : req.body.imageUrls;
-      if (Array.isArray(imageUrls) && imageUrls.length > 0 && !req.body.images?.length) {
-        req.body.images = imageUrls.map((url, index) => ({
-          public_id: `mock_${Date.now()}_${index}`,
-          url: url,
-          order: index
-        }));
-      }
-      delete req.body.imageUrls;
-    } catch (e) {
-      // Ignore parsing errors
-    }
+    data.expiresAt = null;
   }
 
-  const listing = await Listing.create(req.body);
-  res.status(201).json({ success: true, data: listing });
+  let images = [];
+  if (req.files?.length) {
+    images = await uploadListingImages(req.files);
+  } else if (req.body.imageUrls) {
+    try {
+      const imageUrls = typeof req.body.imageUrls === 'string' ? JSON.parse(req.body.imageUrls) : req.body.imageUrls;
+      if (Array.isArray(imageUrls) && imageUrls.length) {
+        images = imageUrls.map((url, index) => ({ publicId: `mock_${Date.now()}_${index}`, url, order: index }));
+      }
+    } catch (e) { /* ignore parsing errors */ }
+  }
+
+  const id = crypto.randomUUID();
+  const listing = await prisma.listing.create({
+    data: {
+      id,
+      ...data,
+      slug: generateSlug(data.title, id),
+      images: images.length ? { create: images } : undefined
+    },
+    include: LISTING_DETAIL_INCLUDE
+  });
+
+  res.status(201).json({ success: true, data: serializeListing(listing) });
 }));
 
 // @route   PUT /api/v1/listings/:id
 router.put('/:id', protect, upload.array('images', 10), asyncHandler(async (req, res) => {
-  let listing = await Listing.findById(req.params.id);
-  
+  const listing = await prisma.listing.findUnique({ where: { id: req.params.id }, include: { images: true } });
+
   if (!listing) {
     return res.status(404).json({ success: false, message: 'Listing not found' });
   }
@@ -442,77 +422,37 @@ router.put('/:id', protect, upload.array('images', 10), asyncHandler(async (req,
   }
 
   // Parse JSON strings from FormData
-  const updateData = {};
+  const body = {};
   for (const key in req.body) {
     try {
       if (typeof req.body[key] === 'string' && (req.body[key].startsWith('{') || req.body[key].startsWith('['))) {
-        updateData[key] = JSON.parse(req.body[key]);
+        body[key] = JSON.parse(req.body[key]);
       } else {
-        updateData[key] = req.body[key];
+        body[key] = req.body[key];
       }
     } catch (e) {
-      updateData[key] = req.body[key];
+      body[key] = req.body[key];
     }
   }
 
-  // Handle specifications Map type - convert object to Map
-  if (updateData.specifications && typeof updateData.specifications === 'object') {
-    listing.specifications = new Map(Object.entries(updateData.specifications));
-  }
+  const data = buildListingData(body);
+  if (data.title) data.slug = generateSlug(data.title, listing.id);
+  data.lastModified = new Date();
+  if (body.status === 'active' && !listing.publishedAt) data.publishedAt = new Date();
 
   if (req.files?.length) {
-    const existingCount = listing.images?.length || 0;
-    const uploadPromises = req.files.map(async (file, index) => {
-      try {
-        if (config.CLOUDINARY_CLOUD_NAME && config.CLOUDINARY_API_KEY) {
-          const result = await uploadToCloudinary(file.buffer, {
-            folder: 'listings',
-            width: 1200,
-            height: 800
-          });
-          return {
-            public_id: result.public_id,
-            url: result.secure_url,
-            order: existingCount + index
-          };
-        } else {
-          const base64 = file.buffer.toString('base64');
-          const dataUrl = `data:${file.mimetype};base64,${base64}`;
-          return {
-            public_id: `local_${Date.now()}_${index}`,
-            url: dataUrl,
-            order: existingCount + index
-          };
-        }
-      } catch (error) {
-        console.error('Image upload error:', error);
-        const base64 = file.buffer.toString('base64');
-        const dataUrl = `data:${file.mimetype};base64,${base64}`;
-        return {
-          public_id: `local_${Date.now()}_${index}`,
-          url: dataUrl,
-          order: existingCount + index
-        };
-      }
-    });
-    
-    const uploadedImages = await Promise.all(uploadPromises);
-    const newImages = uploadedImages.filter(img => img !== null);
-    updateData.images = [...(listing.images || []), ...newImages];
+    const newImages = await uploadListingImages(req.files, listing.images.length);
+    data.images = { create: newImages };
   }
 
-  // Remove specifications from updateData to avoid Map casting error
-  const { specifications, ...restData } = updateData;
-
-  // Update listing with proper data
-  listing = await Listing.findByIdAndUpdate(req.params.id, restData, { new: true, runValidators: true });
-  res.json({ success: true, data: listing });
+  const updated = await prisma.listing.update({ where: { id: listing.id }, data, include: LISTING_DETAIL_INCLUDE });
+  res.json({ success: true, data: serializeListing(updated) });
 }));
 
 // @route   DELETE /api/v1/listings/:id
 router.delete('/:id', protect, asyncHandler(async (req, res) => {
-  const listing = await Listing.findById(req.params.id);
-  
+  const listing = await prisma.listing.findUnique({ where: { id: req.params.id } });
+
   if (!listing) {
     return res.status(404).json({ success: false, message: 'Listing not found' });
   }
@@ -521,7 +461,7 @@ router.delete('/:id', protect, asyncHandler(async (req, res) => {
     return res.status(403).json({ success: false, message: 'Not authorized' });
   }
 
-  await listing.deleteOne();
+  await prisma.listing.delete({ where: { id: listing.id } });
   res.json({ success: true, message: 'Listing deleted' });
 }));
 
@@ -530,28 +470,27 @@ router.delete('/:id', protect, asyncHandler(async (req, res) => {
 //          credits (Plus/Pro/Business tiers) — free, no payment involved.
 // @access  Private (owner of the listing)
 router.post('/:id/feature/use-credit', protect, ownerOnly, asyncHandler(async (req, res) => {
-  const listing = await Listing.findById(req.params.id);
+  const listing = await prisma.listing.findUnique({ where: { id: req.params.id } });
   if (!listing) {
     return res.status(404).json({ success: false, message: 'Listing not found' });
   }
-  if (listing.owner.toString() !== req.user._id.toString()) {
+  if (listing.ownerId !== req.user.id) {
     return res.status(403).json({ success: false, message: 'Not authorized' });
   }
 
-  const user = await User.findById(req.user._id);
-  const credits = user.subscription?.featuredCredits;
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
   // Credits reset monthly on the subscription's billing cycle; check lazily
   // on use, same pattern as the plan-detail sync in subscriptionRoutes.js.
-  if (credits?.resetAt && credits.resetAt < new Date()) {
-    credits.used = 0;
-    const nextReset = new Date();
-    nextReset.setMonth(nextReset.getMonth() + 1);
-    credits.resetAt = nextReset;
+  let total = user.featuredCreditsTotal || 0;
+  let used = user.featuredCreditsUsed || 0;
+  let resetAt = user.featuredCreditsResetAt;
+  if (resetAt && resetAt < new Date()) {
+    used = 0;
+    resetAt = new Date();
+    resetAt.setMonth(resetAt.getMonth() + 1);
   }
 
-  const total = credits?.total || 0;
-  const used = credits?.used || 0;
   if (used >= total) {
     return res.status(400).json({
       success: false,
@@ -562,17 +501,16 @@ router.post('/:id/feature/use-credit', protect, ownerOnly, asyncHandler(async (r
     });
   }
 
-  user.subscription.featuredCredits.used = used + 1;
-  await user.save();
-  await applyFeaturedBoost(listing);
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { featuredCreditsUsed: used + 1, featuredCreditsResetAt: resetAt }
+  });
+  const updatedListing = await applyFeaturedBoost(listing);
 
   res.json({
     success: true,
     message: `Listing featured for ${FEATURED_BOOST.days} days`,
-    data: {
-      listing,
-      creditsRemaining: total - (used + 1)
-    }
+    data: { listing: serializeListing(updatedListing), creditsRemaining: total - (used + 1) }
   });
 }));
 
@@ -581,37 +519,33 @@ router.post('/:id/feature/use-credit', protect, ownerOnly, asyncHandler(async (r
 //          (for owners without credits, or who don't want to subscribe).
 // @access  Private (owner of the listing)
 router.post('/:id/feature/create-payment', protect, ownerOnly, asyncHandler(async (req, res) => {
-  const listing = await Listing.findById(req.params.id);
+  const listing = await prisma.listing.findUnique({ where: { id: req.params.id } });
   if (!listing) {
     return res.status(404).json({ success: false, message: 'Listing not found' });
   }
-  if (listing.owner.toString() !== req.user._id.toString()) {
+  if (listing.ownerId !== req.user.id) {
     return res.status(403).json({ success: false, message: 'Not authorized' });
   }
 
   const paymentIntent = await stripe.paymentIntents.create({
     amount: FEATURED_BOOST.price * 100,
     currency: FEATURED_BOOST.currency.toLowerCase(),
-    metadata: {
-      userId: req.user._id.toString(),
-      listingId: listing._id.toString(),
-      type: 'featured_boost'
-    },
+    metadata: { userId: req.user.id, listingId: listing.id, type: 'featured_boost' },
     description: `Featured boost (${FEATURED_BOOST.days} days) for "${listing.title}"`
   });
 
-  const payment = await Payment.create({
-    payer: req.user._id,
-    listing: listing._id,
-    method: 'stripe',
-    status: 'pending',
-    amount: {
-      subtotal: FEATURED_BOOST.price,
-      total: FEATURED_BOOST.price,
-      currency: FEATURED_BOOST.currency
-    },
-    stripePaymentIntentId: paymentIntent.id,
-    description: `Featured boost (${FEATURED_BOOST.days} days)`
+  const payment = await prisma.payment.create({
+    data: {
+      payerId: req.user.id,
+      listingId: listing.id,
+      method: 'stripe',
+      status: 'pending',
+      amountSubtotal: FEATURED_BOOST.price,
+      amountTotal: FEATURED_BOOST.price,
+      amountCurrency: FEATURED_BOOST.currency,
+      stripePaymentIntentId: paymentIntent.id,
+      description: `Featured boost (${FEATURED_BOOST.days} days)`
+    }
   });
 
   res.json({
@@ -619,7 +553,7 @@ router.post('/:id/feature/create-payment', protect, ownerOnly, asyncHandler(asyn
     data: {
       clientSecret: paymentIntent.client_secret,
       paymentIntentId: paymentIntent.id,
-      paymentId: payment._id,
+      paymentId: payment.id,
       amount: FEATURED_BOOST.price,
       days: FEATURED_BOOST.days
     }
@@ -635,18 +569,16 @@ router.post('/:id/feature/confirm', protect, ownerOnly, asyncHandler(async (req,
     return res.status(400).json({ success: false, message: 'Payment Intent ID is required' });
   }
 
-  const listing = await Listing.findById(req.params.id);
+  const listing = await prisma.listing.findUnique({ where: { id: req.params.id } });
   if (!listing) {
     return res.status(404).json({ success: false, message: 'Listing not found' });
   }
-  if (listing.owner.toString() !== req.user._id.toString()) {
+  if (listing.ownerId !== req.user.id) {
     return res.status(403).json({ success: false, message: 'Not authorized' });
   }
 
-  const payment = await Payment.findOne({
-    stripePaymentIntentId: paymentIntentId,
-    payer: req.user._id,
-    listing: listing._id
+  const payment = await prisma.payment.findFirst({
+    where: { stripePaymentIntentId: paymentIntentId, payerId: req.user.id, listingId: listing.id }
   });
   if (!payment) {
     return res.status(404).json({ success: false, message: 'Payment record not found' });
@@ -658,18 +590,18 @@ router.post('/:id/feature/confirm', protect, ownerOnly, asyncHandler(async (req,
   }
 
   if (payment.status !== 'completed') {
-    payment.status = 'completed';
-    payment.completedAt = new Date();
-    payment.transactionId = paymentIntent.id;
-    await payment.save();
+    await prisma.payment.update({
+      where: { id: payment.id },
+      data: { status: 'completed', completedAt: new Date(), transactionId: paymentIntent.id }
+    });
   }
 
-  await applyFeaturedBoost(listing);
+  const updatedListing = await applyFeaturedBoost(listing);
 
   res.json({
     success: true,
     message: `Listing featured for ${FEATURED_BOOST.days} days`,
-    data: { listing }
+    data: { listing: serializeListing(updatedListing) }
   });
 }));
 
@@ -697,9 +629,9 @@ router.get('/bulk-upload/template', protect, ownerOnly, asyncHandler(async (req,
 //          "Bulk listing upload" in docs/redesign/02-subscription-tiers.md.
 // @access  Private (owner, business plan)
 router.post('/bulk-upload', protect, ownerOnly, bulkUpload.single('file'), asyncHandler(async (req, res) => {
-  const actingUser = await User.findById(req.user._id);
+  const actingUser = await prisma.user.findUnique({ where: { id: req.user.id } });
   const { ownerId, createdBy, billingUser } = await resolveEffectiveOwner(actingUser);
-  if (billingUser.subscription?.plan !== 'business') {
+  if (billingUser.subscriptionPlan !== 'business') {
     return res.status(403).json({
       success: false,
       message: 'Bulk listing upload is available on the Business plan only.',
@@ -726,7 +658,7 @@ router.post('/bulk-upload', protect, ownerOnly, bulkUpload.single('file'), async
     });
   }
 
-  const validCategories = Listing.schema.path('category').enumValues;
+  const validCategories = Object.values(ListingCategory);
   const results = { created: 0, errors: [] };
 
   for (let i = 0; i < dataRows.length; i++) {
@@ -767,24 +699,38 @@ router.post('/bulk-upload', protect, ownerOnly, bulkUpload.single('file'), async
     const imageUrls = (record.imageUrls || '').split(';').map((u) => u.trim()).filter(Boolean);
 
     try {
-      await Listing.create({
+      const data = buildListingData({
         title: record.title,
         titleUrdu: record.titleUrdu || undefined,
         description: record.description,
         descriptionUrdu: record.descriptionUrdu || undefined,
-        owner: ownerId,
-        createdBy,
-        ownerPlan: 'business',
         category: record.category,
         subcategory: record.subcategory,
         location: { address: record.address, area: record.area || undefined, city: record.city },
-        pricing,
+        pricing: Object.keys(pricing).length ? derivePricingTiers(pricing) : pricing,
         features,
-        images: imageUrls.map((url, idx) => ({ public_id: `bulk_${Date.now()}_${i}_${idx}`, url, order: idx })),
         safetyGuidelines: { categorySpecific: getSafetyGuidelinesForCategory(record.category) },
-        disclaimers: getDefaultDisclaimers(record.category),
-        status: 'active',
-        expiresAt: null // Business plan listings never expire
+        disclaimers: getDefaultDisclaimers(record.category)
+      });
+
+      const id = crypto.randomUUID();
+      await prisma.listing.create({
+        data: {
+          id,
+          ...data,
+          ownerId,
+          createdById: createdBy,
+          ownerPlan: 'business',
+          status: 'active',
+          expiresAt: null, // Business plan listings never expire
+          slug: generateSlug(record.title, id),
+          images: imageUrls.length
+            ? { create: imageUrls.map((url, idx) => ({ publicId: `bulk_${Date.now()}_${i}_${idx}`, url, order: idx })) }
+            : undefined,
+          categorySpecificSafety: {
+            create: getSafetyGuidelinesForCategory(record.category).map(({ title, description, icon, mandatory }) => ({ title, description, icon, mandatory }))
+          }
+        }
       });
       results.created++;
     } catch (err) {
@@ -800,44 +746,37 @@ router.post('/bulk-upload', protect, ownerOnly, bulkUpload.single('file'), async
 // @access  Public
 router.get('/:id/reviews', optionalAuth, asyncHandler(async (req, res) => {
   const { page = 1, limit = 10, sort = 'newest' } = req.query;
-  const Review = require('../models/Review');
-  
-  const listing = await Listing.findById(req.params.id);
+
+  const listing = await prisma.listing.findUnique({ where: { id: req.params.id } });
   if (!listing) {
     return res.status(404).json({ success: false, message: 'Listing not found' });
   }
 
-  // Sort options
   const sortOptions = {
-    'newest': { createdAt: -1 },
-    'oldest': { createdAt: 1 },
-    'highest': { rating: -1 },
-    'lowest': { rating: 1 },
-    'helpful': { 'helpfulVotes.count': -1 }
+    newest: { createdAt: 'desc' },
+    oldest: { createdAt: 'asc' },
+    highest: { rating: 'desc' },
+    lowest: { rating: 'asc' },
+    helpful: { helpfulVotesCount: 'desc' }
   };
 
-  const query = { 
-    listingId: req.params.id,
-    status: 'active'
-  };
+  const where = { listingId: req.params.id, status: 'active' };
 
-  const reviews = await Review.find(query)
-    .populate('reviewerId', 'fullName profileImage')
-    .sort(sortOptions[sort] || sortOptions['newest'])
-    .skip((page - 1) * limit)
-    .limit(Number(limit));
-
-  const total = await Review.countDocuments(query);
+  const [reviews, total] = await Promise.all([
+    prisma.review.findMany({
+      where,
+      include: { reviewer: { select: { id: true, fullName: true, avatarUrl: true } } },
+      orderBy: sortOptions[sort] || sortOptions.newest,
+      skip: (page - 1) * limit,
+      take: Number(limit)
+    }),
+    prisma.review.count({ where })
+  ]);
 
   res.json({
     success: true,
-    data: reviews,
-    pagination: {
-      page: Number(page),
-      limit: Number(limit),
-      total,
-      pages: Math.ceil(total / limit)
-    }
+    data: reviews.map((r) => ({ ...r, reviewerId: { ...r.reviewer, profileImage: r.reviewer.avatarUrl } })),
+    pagination: { page: Number(page), limit: Number(limit), total, pages: Math.ceil(total / limit) }
   });
 }));
 

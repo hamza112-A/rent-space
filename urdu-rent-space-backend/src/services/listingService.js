@@ -1,3 +1,5 @@
+const slugify = require('slugify');
+
 // Shared Listing query/serialization helpers — used by listingRoutes.js,
 // storefrontRoutes.js, and anywhere else that needs a full listing document
 // shaped like the old Mongo one (pricing/location/availability/policies/
@@ -141,11 +143,126 @@ const serializeListing = (listing) => ({
   imageCount: listing.images ? listing.images.length : 0
 });
 
+// Fills in any pricing tier the owner left blank by deriving it from
+// whichever tier they did set (daily > hourly > weekly > monthly priority) —
+// ported from the Mongoose pre-save hook, which no longer runs here, so the
+// route layer must call this explicitly before create/update.
+const derivePricingTiers = (pricing) => {
+  const { hourly, daily, weekly, monthly } = pricing;
+  const dailyEquivalent = daily || (hourly ? hourly * 24 : 0) || (weekly ? weekly / 7 : 0) || (monthly ? monthly / 30 : 0);
+  const result = { ...pricing };
+  if (dailyEquivalent > 0) {
+    if (result.daily == null) result.daily = Math.round(dailyEquivalent);
+    if (result.hourly == null) result.hourly = Math.round(dailyEquivalent / 24);
+    if (result.weekly == null) result.weekly = Math.round(dailyEquivalent * 7);
+    if (result.monthly == null) result.monthly = Math.round(dailyEquivalent * 30);
+  }
+  return result;
+};
+
+const generateSlug = (title, idSeed) => `${slugify(title, { lower: true, strict: true })}-${idSeed.slice(-6)}`;
+
+// Maps the nested request-body shape (pricing/location/availability/
+// policies/safetyGuidelines/disclaimers/seo) the frontend already sends
+// onto the flat Postgres columns. Only sets a flattened column when its
+// parent nested key was present in `body` — a partial `pricing: {daily}`
+// patches just that column instead of Mongoose's old full-subdocument
+// replace, which is the more intuitive and less bug-prone behavior anyway.
+const buildListingData = (body) => {
+  const data = {};
+
+  const direct = ['title', 'titleUrdu', 'description', 'descriptionUrdu', 'category', 'subcategory',
+    'status', 'moderationNotes', 'rejectionReason', 'suspensionReason', 'expiresAt', 'ownerPlan',
+    'featured', 'featuredUntil', 'promoted', 'promotedUntil', 'verified', 'verifiedAt',
+    'verificationBadges', 'features', 'specifications', 'publishedAt'];
+  direct.forEach((key) => { if (body[key] !== undefined) data[key] = body[key]; });
+
+  if (body.pricing) {
+    const pricing = body.pricing.hourly || body.pricing.daily || body.pricing.weekly || body.pricing.monthly
+      ? derivePricingTiers(body.pricing)
+      : body.pricing;
+    if (pricing.hourly !== undefined) data.pricingHourly = pricing.hourly;
+    if (pricing.daily !== undefined) data.pricingDaily = pricing.daily;
+    if (pricing.weekly !== undefined) data.pricingWeekly = pricing.weekly;
+    if (pricing.monthly !== undefined) data.pricingMonthly = pricing.monthly;
+    if (pricing.currency !== undefined) data.pricingCurrency = pricing.currency;
+  }
+
+  if (body.location) {
+    const { address, area, city, coordinates, zipCode } = body.location;
+    if (address !== undefined) data.locationAddress = address;
+    if (area !== undefined) data.locationArea = area;
+    if (city !== undefined) data.locationCity = city;
+    if (coordinates !== undefined) {
+      data.locationLng = coordinates?.[0];
+      data.locationLat = coordinates?.[1];
+    }
+    if (zipCode !== undefined) data.locationZip = zipCode;
+  }
+
+  if (body.availability) {
+    const a = body.availability;
+    if (a.instantBook !== undefined) data.availabilityInstantBook = a.instantBook;
+    if (a.minRentalDuration !== undefined) data.availabilityMinRentalDuration = a.minRentalDuration;
+    if (a.maxRentalDuration !== undefined) data.availabilityMaxRentalDuration = a.maxRentalDuration;
+    if (a.availableFrom !== undefined) data.availabilityFrom = a.availableFrom;
+    if (a.availableTo !== undefined) data.availabilityTo = a.availableTo;
+    if (a.blockedDates !== undefined) data.availabilityBlockedDates = a.blockedDates;
+  }
+
+  if (body.policies) {
+    const p = body.policies;
+    if (p.cancellation !== undefined) data.policyCancellation = p.cancellation;
+    if (p.deposit?.amount !== undefined) data.policyDepositAmount = p.deposit.amount;
+    if (p.deposit?.required !== undefined) data.policyDepositRequired = p.deposit.required;
+    if (p.rules !== undefined) data.policyRules = p.rules;
+  }
+
+  if (body.safetyGuidelines) {
+    const s = body.safetyGuidelines;
+    if (s.general !== undefined) data.safetyGeneral = s.general;
+    if (s.emergencyContact?.phone !== undefined) data.safetyEmergencyPhone = s.emergencyContact.phone;
+    if (s.emergencyContact?.email !== undefined) data.safetyEmergencyEmail = s.emergencyContact.email;
+    if (s.emergencyContact?.available24x7 !== undefined) data.safetyEmergencyAvailable24x7 = s.emergencyContact.available24x7;
+  }
+
+  if (body.disclaimers) {
+    const d = body.disclaimers;
+    if (d.damage?.enabled !== undefined) data.disclaimerDamageEnabled = d.damage.enabled;
+    if (d.damage?.text !== undefined) data.disclaimerDamageText = d.damage.text;
+    if (d.damage?.maxLiability !== undefined) data.disclaimerDamageMaxLiability = d.damage.maxLiability;
+    if (d.damage?.insuranceRequired !== undefined) data.disclaimerDamageInsuranceRequired = d.damage.insuranceRequired;
+    if (d.lostItems?.enabled !== undefined) data.disclaimerLostItemsEnabled = d.lostItems.enabled;
+    if (d.lostItems?.text !== undefined) data.disclaimerLostItemsText = d.lostItems.text;
+    if (d.lostItems?.replacementValue !== undefined) data.disclaimerLostItemsReplacementValue = d.lostItems.replacementValue;
+    if (d.lostItems?.reportingTimeframe !== undefined) data.disclaimerLostItemsReportingTimeframe = d.lostItems.reportingTimeframe;
+    if (d.liability?.enabled !== undefined) data.disclaimerLiabilityEnabled = d.liability.enabled;
+    if (d.liability?.text !== undefined) data.disclaimerLiabilityText = d.liability.text;
+    if (d.termsAccepted?.required !== undefined) data.disclaimerTermsAcceptedRequired = d.termsAccepted.required;
+    if (d.termsAccepted?.lastUpdated !== undefined) data.disclaimerTermsLastUpdated = d.termsAccepted.lastUpdated;
+  }
+
+  if (body.seo) {
+    if (body.seo.metaTitle !== undefined) data.seoMetaTitle = body.seo.metaTitle;
+    if (body.seo.metaDescription !== undefined) data.seoMetaDescription = body.seo.metaDescription;
+    if (body.seo.keywords !== undefined) data.seoKeywords = body.seo.keywords;
+  }
+
+  // Owner/creator links and lastModified are always set explicitly by the
+  // route handler (resolveEffectiveOwner, timestamps), not taken from body.
+  ['owner', 'createdBy'].forEach((k) => delete data[k]);
+
+  return data;
+};
+
 module.exports = {
   LISTING_DETAIL_INCLUDE,
   LISTING_CARD_INCLUDE,
   serializeListing,
   minPrice,
   pricePerDay,
-  isAvailable
+  isAvailable,
+  derivePricingTiers,
+  generateSlug,
+  buildListingData
 };
