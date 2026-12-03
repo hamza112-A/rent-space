@@ -12,7 +12,7 @@ const fs = require('fs');
 const Joi = require('joi');
 
 const SECRET_KEYS = [
-  'MONGODB_URI',
+  'DATABASE_URL',
   'JWT_SECRET',
   'JWT_REFRESH_SECRET',
   'STRIPE_SECRET_KEY',
@@ -63,7 +63,7 @@ const schema = Joi.object({
   // must tolerate '' or every such image fails config validation at boot.
   APP_VERSION: Joi.string().optional().allow(''),
 
-  MONGODB_URI: requiredInProduction,
+  DATABASE_URL: requiredInProduction,
 
   // The >=32-chars shape requirement only applies when the secret is
   // actually required (production) — a short dev-only secret shouldn't
