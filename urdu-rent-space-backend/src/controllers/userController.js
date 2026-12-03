@@ -1,18 +1,21 @@
-const User = require('../models/User');
+const crypto = require('crypto');
+const prisma = require('../config/prisma');
+const userService = require('../services/userService');
 const { uploadToCloudinary, deleteFromCloudinary } = require('../services/uploadService');
 const { validateInput } = require('../utils/validation');
+const { getPlan, SUBSCRIPTION_PLANS } = require('../config/subscriptionPlans');
 const asyncHandler = require('../middleware/asyncHandler');
 const ErrorResponse = require('../utils/errorResponse');
 
 // @desc    Get user profile
 // @route   GET /api/v1/users/profile
 // @access  Private
-const getProfile = asyncHandler(async (req, res, next) => {
-  const user = await User.findById(req.user.id);
+const getProfile = asyncHandler(async (req, res) => {
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
   res.status(200).json({
     success: true,
-    data: user
+    data: userService.serializeUser(user)
   });
 });
 
@@ -29,7 +32,7 @@ const updateProfile = asyncHandler(async (req, res, next) => {
       return next(new ErrorResponse('Invalid active mode', 400));
     }
 
-    const currentUser = await User.findById(req.user.id).select('role');
+    const currentUser = await prisma.user.findUnique({ where: { id: req.user.id }, select: { role: true } });
     const allowedModes = currentUser.role === 'both' ? ['owner', 'borrower'] : [currentUser.role];
 
     if (!allowedModes.includes(activeMode)) {
@@ -54,20 +57,20 @@ const updateProfile = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Validation failed', 400, validation.errors));
   }
 
-  const user = await User.findById(req.user.id);
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
   if (!user) {
     return next(new ErrorResponse('User not found', 404));
   }
 
   // Handle avatar upload if provided
-  let avatarData = user.avatar;
+  let avatarData = null;
   if (req.file) {
     try {
       // Delete old avatar if exists
-      if (user.avatar && user.avatar.public_id) {
+      if (user.avatarPublicId) {
         try {
-          await deleteFromCloudinary(user.avatar.public_id);
+          await deleteFromCloudinary(user.avatarPublicId);
         } catch (deleteError) {
           console.warn('Failed to delete old avatar:', deleteError.message);
         }
@@ -82,10 +85,7 @@ const updateProfile = asyncHandler(async (req, res, next) => {
         resource_type: 'image'
       });
 
-      avatarData = {
-        public_id: result.public_id,
-        url: result.secure_url
-      };
+      avatarData = { publicId: result.public_id, url: result.secure_url };
     } catch (error) {
       console.error('Avatar upload error:', error);
       return next(new ErrorResponse(`Avatar upload failed: ${error.message}`, 500));
@@ -97,24 +97,39 @@ const updateProfile = asyncHandler(async (req, res, next) => {
     ...(fullName && { fullName }),
     ...(bio && { bio }),
     ...(phone && { phone }),
-    ...(location && { location }),
-    ...(preferences && { preferences }),
     ...(activeMode !== undefined && { activeMode }),
-    ...(completeRoleOnboarding === 'owner' && { 'ownerProfile.onboardingCompletedAt': new Date() }),
-    ...(completeRoleOnboarding === 'borrower' && { 'buyerProfile.onboardingCompletedAt': new Date() }),
-    ...(avatarData && { avatar: avatarData }),
-    updatedAt: new Date()
+    ...(completeRoleOnboarding === 'owner' && { ownerOnboardingCompletedAt: new Date() }),
+    ...(completeRoleOnboarding === 'borrower' && { buyerOnboardingCompletedAt: new Date() }),
+    ...(avatarData && { avatarPublicId: avatarData.publicId, avatarUrl: avatarData.url })
   };
 
-  const updatedUser = await User.findByIdAndUpdate(
-    req.user.id,
-    updateData,
-    { new: true, runValidators: true }
-  );
+  if (location) {
+    if (location.address !== undefined) updateData.locationAddress = location.address;
+    if (location.city !== undefined) updateData.locationCity = location.city;
+    if (location.area !== undefined) updateData.locationArea = location.area;
+    if (location.coordinates !== undefined) {
+      updateData.locationLng = location.coordinates?.[0];
+      updateData.locationLat = location.coordinates?.[1];
+    }
+  }
+
+  if (preferences) {
+    if (preferences.language !== undefined) updateData.prefLanguage = preferences.language;
+    if (preferences.currency !== undefined) updateData.prefCurrency = preferences.currency;
+    if (preferences.notifications?.email !== undefined) updateData.prefNotifyEmail = preferences.notifications.email;
+    if (preferences.notifications?.sms !== undefined) updateData.prefNotifySms = preferences.notifications.sms;
+    if (preferences.notifications?.push !== undefined) updateData.prefNotifyPush = preferences.notifications.push;
+    if (preferences.notifications?.marketing !== undefined) updateData.prefNotifyMarketing = preferences.notifications.marketing;
+    if (preferences.privacy?.showPhone !== undefined) updateData.prefPrivacyShowPhone = preferences.privacy.showPhone;
+    if (preferences.privacy?.showEmail !== undefined) updateData.prefPrivacyShowEmail = preferences.privacy.showEmail;
+    if (preferences.privacy?.showLocation !== undefined) updateData.prefPrivacyShowLocation = preferences.privacy.showLocation;
+  }
+
+  const updatedUser = await prisma.user.update({ where: { id: req.user.id }, data: updateData });
 
   res.status(200).json({
     success: true,
-    data: updatedUser
+    data: userService.serializeUser(updatedUser)
   });
 });
 
@@ -122,36 +137,36 @@ const updateProfile = asyncHandler(async (req, res, next) => {
 // @route   GET /api/v1/users/stats
 // @access  Private
 const getUserStats = asyncHandler(async (req, res, next) => {
-  const user = await User.findById(req.user.id);
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
   if (!user) {
     return next(new ErrorResponse('User not found', 404));
   }
 
-  // Get additional stats from related collections
-  const Listing = require('../models/Listing');
-  const Booking = require('../models/Booking');
+  const matchField = user.role === 'owner' ? 'ownerId' : 'renterId';
 
-  const [listingStats, bookingStats] = await Promise.all([
-    Listing.aggregate([
-      { $match: { owner: user._id } },
-      {
-        $group: {
-          _id: null,
-          totalListings: { $sum: 1 },
-          activeListings: { $sum: { $cond: [{ $eq: ['$status', 'active'] }, 1, 0] } },
-          totalViews: { $sum: '$stats.views' },
-          totalFavorites: { $sum: '$stats.favorites' }
-        }
-      }
-    ]),
-    Booking.getStats(req.user.id, user.role === 'owner' ? 'owner' : 'renter')
-  ]);
+  const [totalListings, activeListings, listingTotalsAgg, totalBookings, completedBookings, cancelledBookings, totalSpentAgg] =
+    await Promise.all([
+      prisma.listing.count({ where: { ownerId: user.id } }),
+      prisma.listing.count({ where: { ownerId: user.id, status: 'active' } }),
+      prisma.listing.aggregate({ where: { ownerId: user.id }, _sum: { statsViews: true, statsFavorites: true } }),
+      prisma.booking.count({ where: { [matchField]: user.id } }),
+      prisma.booking.count({ where: { [matchField]: user.id, status: 'completed' } }),
+      prisma.booking.count({ where: { [matchField]: user.id, status: 'cancelled' } }),
+      prisma.booking.aggregate({ where: { [matchField]: user.id, paymentStatus: 'paid' }, _sum: { pricingTotalAmount: true } })
+    ]);
 
   const stats = {
-    ...user.stats.toObject(),
-    ...(listingStats[0] || {}),
-    ...(bookingStats[0] || {})
+    totalListings,
+    activeListings,
+    totalEarnings: user.statsTotalEarnings,
+    profileViews: user.statsProfileViews,
+    totalViews: Number(listingTotalsAgg._sum.statsViews || 0),
+    totalFavorites: Number(listingTotalsAgg._sum.statsFavorites || 0),
+    totalBookings,
+    completedBookings,
+    cancelledBookings,
+    totalSpent: totalSpentAgg._sum.pricingTotalAmount || 0
   };
 
   res.status(200).json({
@@ -167,22 +182,13 @@ const getUserStats = asyncHandler(async (req, res, next) => {
 // @route   GET /api/v1/users/dashboard-overview
 // @access  Private
 const getDashboardOverview = asyncHandler(async (req, res, next) => {
-  const Listing = require('../models/Listing');
-  const Booking = require('../models/Booking');
-  const Conversation = require('../models/Conversation');
-  const Dispute = require('../models/Dispute');
-  const Payment = require('../models/Payment');
-  const Payout = require('../models/Payout');
-  const Review = require('../models/Review');
-  const { getPlan, SUBSCRIPTION_PLANS } = require('../config/subscriptionPlans');
-
-  const user = await User.findById(req.user.id);
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
   if (!user) {
     return next(new ErrorResponse('User not found', 404));
   }
 
-  const userId = user._id;
+  const userId = user.id;
   const isOwner = user.role === 'owner' || user.role === 'both';
   const isBorrower = user.role === 'borrower' || user.role === 'both';
 
@@ -193,13 +199,13 @@ const getDashboardOverview = asyncHandler(async (req, res, next) => {
   const overview = {};
 
   if (isOwner) {
-    const NET_EARNINGS_EXPR = { $subtract: ['$amount.subtotal', { $ifNull: ['$amount.commission', 0] }] };
+    const netEarningsOf = (sum) => Number(sum.amountSubtotal || 0) - Number(sum.amountCommission || 0);
 
     const [
       pendingBookings,
       openDisputes,
       expiringListings,
-      conversations,
+      unreadAgg,
       activeListingsCount,
       monthBookingsCreated,
       monthBookingsCompleted,
@@ -209,36 +215,38 @@ const getDashboardOverview = asyncHandler(async (req, res, next) => {
       recentPayouts,
       recentReviews
     ] = await Promise.all([
-      Booking.countDocuments({ owner: userId, status: 'pending' }),
-      Dispute.countDocuments({ complainant: userId, status: { $nin: ['resolved', 'closed'] } }),
-      Listing.countDocuments({ owner: userId, status: 'active', expiresAt: { $gte: now, $lte: sevenDaysFromNow } }),
-      Conversation.find({ participants: userId }),
-      Listing.countDocuments({ owner: userId, status: 'active' }),
-      Booking.countDocuments({ owner: userId, createdAt: { $gte: thisMonthStart } }),
-      Booking.countDocuments({ owner: userId, status: 'completed', completedAt: { $gte: thisMonthStart } }),
-      Payment.aggregate([
-        { $match: { payee: userId, status: 'completed', createdAt: { $gte: thisMonthStart } } },
-        { $group: { _id: null, net: { $sum: NET_EARNINGS_EXPR } } }
-      ]),
-      Listing.aggregate([
-        { $match: { owner: userId } },
-        { $group: { _id: null, totalViews: { $sum: '$stats.views' } } }
-      ]),
-      Booking.find({ owner: userId }).sort({ createdAt: -1 }).limit(5)
-        .populate('listing', 'title').populate('renter', 'fullName'),
-      Payout.find({ user: userId, status: 'paid' }).sort({ processedAt: -1 }).limit(5),
-      Review.find({ revieweeId: userId }).sort({ createdAt: -1 }).limit(5)
-        .populate('reviewerId', 'fullName')
+      prisma.booking.count({ where: { ownerId: userId, status: 'pending' } }),
+      prisma.dispute.count({ where: { complainantId: userId, status: { notIn: ['resolved', 'closed'] } } }),
+      prisma.listing.count({ where: { ownerId: userId, status: 'active', expiresAt: { gte: now, lte: sevenDaysFromNow } } }),
+      prisma.conversationUnreadCount.aggregate({ where: { userId }, _sum: { count: true } }),
+      prisma.listing.count({ where: { ownerId: userId, status: 'active' } }),
+      prisma.booking.count({ where: { ownerId: userId, createdAt: { gte: thisMonthStart } } }),
+      prisma.booking.count({ where: { ownerId: userId, status: 'completed', completedAt: { gte: thisMonthStart } } }),
+      prisma.payment.aggregate({
+        where: { payeeId: userId, status: 'completed', createdAt: { gte: thisMonthStart } },
+        _sum: { amountSubtotal: true, amountCommission: true }
+      }),
+      prisma.listing.aggregate({ where: { ownerId: userId }, _sum: { statsViews: true } }),
+      prisma.booking.findMany({
+        where: { ownerId: userId },
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+        include: { listing: { select: { title: true } }, renter: { select: { fullName: true } } }
+      }),
+      prisma.payout.findMany({ where: { userId, status: 'paid' }, orderBy: { processedAt: 'desc' }, take: 5 }),
+      prisma.review.findMany({
+        where: { revieweeId: userId },
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+        include: { reviewer: { select: { fullName: true } } }
+      })
     ]);
 
-    const unreadMessages = conversations.reduce(
-      (sum, c) => sum + (c.unreadCount?.get(userId.toString()) || 0),
-      0
-    );
+    const unreadMessages = unreadAgg._sum.count || 0;
 
-    const plan = getPlan(user.subscription.plan);
-    const monthlyEarnings = netEarningsAgg[0]?.net || 0;
-    const totalViews = totalViewsAgg[0]?.totalViews || 0;
+    const plan = getPlan(user.subscriptionPlan);
+    const monthlyEarnings = netEarningsOf(netEarningsAgg._sum);
+    const totalViews = Number(totalViewsAgg._sum.statsViews || 0);
     // Approximate: view counts are cumulative (not bucketed by month), so this
     // reads as "this month's inquiries against all-time listing views," not a
     // strict monthly funnel. Good enough as a directional signal.
@@ -272,12 +280,12 @@ const getDashboardOverview = asyncHandler(async (req, res, next) => {
     }));
     recentPayouts.forEach((p) => activity.push({
       type: 'payout',
-      message: `Payout of PKR ${p.amount.toLocaleString()} sent`,
+      message: `Payout of PKR ${Number(p.amount).toLocaleString()} sent`,
       date: p.processedAt || p.requestedAt
     }));
     recentReviews.forEach((r) => activity.push({
       type: 'review',
-      message: `${r.reviewerId?.fullName || 'Someone'} left a ${r.rating}-star review`,
+      message: `${r.reviewer?.fullName || 'Someone'} left a ${r.rating}-star review`,
       date: r.createdAt
     }));
     activity.sort((a, b) => new Date(b.date) - new Date(a.date));
@@ -288,7 +296,7 @@ const getDashboardOverview = asyncHandler(async (req, res, next) => {
         unreadMessages,
         openDisputes,
         expiringListings,
-        verificationLevel: user.verificationLevel
+        verificationLevel: userService.verificationLevel(user)
       },
       thisMonth: {
         earnings: monthlyEarnings,
@@ -302,8 +310,12 @@ const getDashboardOverview = asyncHandler(async (req, res, next) => {
         listingsUsed: activeListingsCount,
         maxListings: plan.maxListings,
         atListingLimit: plan.maxListings !== -1 && activeListingsCount >= plan.maxListings,
-        featuredCredits: user.subscription.featuredCredits,
-        commissionRate: user.subscription.commissionRate,
+        featuredCredits: {
+          total: user.featuredCreditsTotal,
+          used: user.featuredCreditsUsed,
+          resetAt: user.featuredCreditsResetAt
+        },
+        commissionRate: user.subscriptionCommissionRate,
         upgradeNudge
       },
       recentActivity: activity.slice(0, 10)
@@ -311,26 +323,76 @@ const getDashboardOverview = asyncHandler(async (req, res, next) => {
   }
 
   if (isBorrower) {
-    const [upcomingBookings, conversations, userWithFavorites] = await Promise.all([
-      Booking.find({ renter: userId, status: 'approved', startDate: { $gte: now } })
-        .sort({ startDate: 1 })
-        .limit(5)
-        .populate('listing', 'title images location'),
-      Conversation.find({ participants: userId }),
-      User.findById(userId).populate({
-        path: 'favorites',
-        select: 'title images pricing status'
+    const [upcomingBookingsRaw, activeConversationsNeedingReply, savedFavorites] = await Promise.all([
+      prisma.booking.findMany({
+        where: { renterId: userId, status: 'approved', startDate: { gte: now } },
+        orderBy: { startDate: 'asc' },
+        take: 5,
+        include: {
+          listing: {
+            select: {
+              title: true,
+              images: { orderBy: { order: 'asc' } },
+              locationAddress: true,
+              locationArea: true,
+              locationCity: true
+            }
+          }
+        }
+      }),
+      prisma.conversationUnreadCount.count({ where: { userId, count: { gt: 0 } } }),
+      prisma.userFavorite.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+        take: 6,
+        include: {
+          listing: {
+            select: {
+              id: true,
+              title: true,
+              status: true,
+              pricingHourly: true,
+              pricingDaily: true,
+              pricingWeekly: true,
+              pricingMonthly: true,
+              pricingCurrency: true,
+              images: { orderBy: { order: 'asc' } }
+            }
+          }
+        }
       })
     ]);
 
-    const activeConversationsNeedingReply = conversations.filter(
-      (c) => (c.unreadCount?.get(userId.toString()) || 0) > 0
-    ).length;
+    const upcomingBookings = upcomingBookingsRaw.map((b) => ({
+      id: b.id,
+      bookingId: b.bookingId,
+      startDate: b.startDate,
+      endDate: b.endDate,
+      listing: {
+        title: b.listing?.title,
+        images: b.listing?.images,
+        location: { address: b.listing?.locationAddress, area: b.listing?.locationArea, city: b.listing?.locationCity }
+      }
+    }));
+
+    const savedListings = savedFavorites.map((f) => ({
+      id: f.listing.id,
+      title: f.listing.title,
+      status: f.listing.status,
+      pricing: {
+        hourly: f.listing.pricingHourly,
+        daily: f.listing.pricingDaily,
+        weekly: f.listing.pricingWeekly,
+        monthly: f.listing.pricingMonthly,
+        currency: f.listing.pricingCurrency
+      },
+      images: f.listing.images
+    }));
 
     overview.borrower = {
       upcomingBookings,
       activeConversationsNeedingReply,
-      savedListings: (userWithFavorites?.favorites || []).slice(0, 6)
+      savedListings
     };
   }
 
@@ -350,8 +412,41 @@ const getPublicProfile = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Invalid role', 400));
   }
 
-  const user = await User.findById(req.params.id)
-    .select('fullName avatar bio rating responseRate responseTime stats ownerProfile buyerProfile createdAt verification.email.verified verification.phone.verified verification.identity.verified');
+  const select = {
+    id: true,
+    fullName: true,
+    avatarPublicId: true,
+    avatarUrl: true,
+    bio: true,
+    ratingAverage: true,
+    ratingCount: true,
+    responseRate: true,
+    responseTime: true,
+    statsTotalListings: true,
+    statsActiveListings: true,
+    statsTotalBookings: true,
+    statsCompletedBookings: true,
+    statsTotalEarnings: true,
+    statsTotalSpent: true,
+    statsProfileViews: true,
+    ownerRatingAverage: true,
+    ownerRatingCount: true,
+    ownerTotalListings: true,
+    ownerActiveListings: true,
+    ownerCompletedBookings: true,
+    ownerTotalEarnings: true,
+    buyerRatingAverage: true,
+    buyerRatingCount: true,
+    buyerTotalBookings: true,
+    buyerCompletedBookings: true,
+    buyerTotalSpent: true,
+    createdAt: true,
+    emailVerified: true,
+    phoneVerified: true,
+    identityVerified: true
+  };
+
+  let user = await prisma.user.findUnique({ where: { id: req.params.id }, select });
 
   if (!user) {
     return next(new ErrorResponse('User not found', 404));
@@ -359,11 +454,54 @@ const getPublicProfile = asyncHandler(async (req, res, next) => {
 
   // Increment profile views if viewer is different user
   if (req.user && req.user.id !== req.params.id) {
-    user.stats.profileViews += 1;
-    await user.save({ validateBeforeSave: false });
+    user = await prisma.user.update({
+      where: { id: req.params.id },
+      data: { statsProfileViews: { increment: 1 } },
+      select
+    });
   }
 
-  const data = user.toObject();
+  const data = {
+    fullName: user.fullName,
+    avatar: { public_id: user.avatarPublicId, url: user.avatarUrl },
+    bio: user.bio,
+    rating: { average: user.ratingAverage, count: user.ratingCount },
+    responseRate: user.responseRate,
+    responseTime: user.responseTime,
+    stats: {
+      totalListings: user.statsTotalListings,
+      activeListings: user.statsActiveListings,
+      totalBookings: user.statsTotalBookings,
+      completedBookings: user.statsCompletedBookings,
+      totalEarnings: user.statsTotalEarnings,
+      totalSpent: user.statsTotalSpent,
+      profileViews: user.statsProfileViews
+    },
+    ownerProfile: {
+      rating: { average: user.ownerRatingAverage, count: user.ownerRatingCount },
+      stats: {
+        totalListings: user.ownerTotalListings,
+        activeListings: user.ownerActiveListings,
+        completedBookings: user.ownerCompletedBookings,
+        totalEarnings: user.ownerTotalEarnings
+      }
+    },
+    buyerProfile: {
+      rating: { average: user.buyerRatingAverage, count: user.buyerRatingCount },
+      stats: {
+        totalBookings: user.buyerTotalBookings,
+        completedBookings: user.buyerCompletedBookings,
+        totalSpent: user.buyerTotalSpent
+      }
+    },
+    createdAt: user.createdAt,
+    verification: {
+      email: { verified: user.emailVerified },
+      phone: { verified: user.phoneVerified },
+      identity: { verified: user.identityVerified }
+    }
+  };
+
   // ?role=owner|borrower scopes rating/stats to that profile instead of the
   // legacy combined fields — used by pages showing a user's standing in one
   // specific role (e.g. as the owner of the listing being viewed).
@@ -382,13 +520,21 @@ const getPublicProfile = asyncHandler(async (req, res, next) => {
 // @desc    Get verification status
 // @route   GET /api/v1/users/verification
 // @access  Private
-const getVerificationStatus = asyncHandler(async (req, res, next) => {
-  const user = await User.findById(req.user.id)
-    .select('verification');
+const getVerificationStatus = asyncHandler(async (req, res) => {
+  const user = await prisma.user.findUnique({
+    where: { id: req.user.id },
+    select: {
+      emailVerified: true, emailVerifiedAt: true, emailVerificationAttempts: true, emailVerificationLastSent: true,
+      phoneVerified: true, phoneVerifiedAt: true, phoneVerificationAttempts: true, phoneVerificationLastSent: true,
+      identityVerified: true, identityVerifiedAt: true, identityStatus: true, identityDocumentType: true,
+      identityDocumentNumber: true, identityRejectionReason: true,
+      biometricVerified: true, biometricVerifiedAt: true, biometricStatus: true, biometricRejectionReason: true
+    }
+  });
 
   res.status(200).json({
     success: true,
-    data: user.verification
+    data: userService.serializeUser(user).verification
   });
 });
 
@@ -406,48 +552,39 @@ const uploadIDDocument = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Front image is required', 400));
   }
 
-  const user = await User.findById(req.user.id);
-
   try {
     const documents = [];
 
-    // Upload front image
     const frontResult = await uploadToCloudinary(req.files.frontImage[0].buffer, {
       folder: 'id-documents',
       resource_type: 'image'
     });
+    documents.push({ side: 'front', publicId: frontResult.public_id, url: frontResult.secure_url });
 
-    documents.push({
-      type: 'front',
-      public_id: frontResult.public_id,
-      url: frontResult.secure_url
-    });
-
-    // Upload back image if provided
     if (req.files.backImage) {
       const backResult = await uploadToCloudinary(req.files.backImage[0].buffer, {
         folder: 'id-documents',
         resource_type: 'image'
       });
-
-      documents.push({
-        type: 'back',
-        public_id: backResult.public_id,
-        url: backResult.secure_url
-      });
+      documents.push({ side: 'back', publicId: backResult.public_id, url: backResult.secure_url });
     }
 
-    // Update user verification
-    user.verification.identity = {
-      verified: false,
-      status: 'pending',
-      documentType,
-      documents,
-      verifiedAt: null,
-      rejectionReason: null
-    };
-
-    await user.save();
+    await prisma.$transaction([
+      prisma.userIdentityDocument.deleteMany({ where: { userId: req.user.id } }),
+      prisma.userIdentityDocument.createMany({
+        data: documents.map((d) => ({ id: crypto.randomUUID(), userId: req.user.id, ...d }))
+      }),
+      prisma.user.update({
+        where: { id: req.user.id },
+        data: {
+          identityVerified: false,
+          identityStatus: 'pending',
+          identityDocumentType: documentType,
+          identityVerifiedAt: null,
+          identityRejectionReason: null
+        }
+      })
+    ]);
 
     res.status(200).json({
       success: true,
@@ -456,7 +593,6 @@ const uploadIDDocument = asyncHandler(async (req, res, next) => {
         status: 'pending'
       }
     });
-
   } catch (error) {
     return next(new ErrorResponse('Document upload failed', 500));
   }
@@ -470,42 +606,33 @@ const verifyBiometric = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Selfie image is required', 400));
   }
 
-  const user = await User.findById(req.user.id);
-
   try {
-    // Upload selfie image
     const selfieResult = await uploadToCloudinary(req.files.selfieImage[0].buffer, {
       folder: 'biometric-verification',
       resource_type: 'image'
     });
 
-    let livenessVideo = null;
+    const data = {
+      biometricVerified: false,
+      biometricStatus: 'pending',
+      biometricSelfiePublicId: selfieResult.public_id,
+      biometricSelfieUrl: selfieResult.secure_url,
+      biometricLivenessPublicId: null,
+      biometricLivenessUrl: null,
+      biometricVerifiedAt: null,
+      biometricRejectionReason: null
+    };
+
     if (req.files.livenessVideo) {
       const videoResult = await uploadToCloudinary(req.files.livenessVideo[0].buffer, {
         folder: 'biometric-verification',
         resource_type: 'video'
       });
-
-      livenessVideo = {
-        public_id: videoResult.public_id,
-        url: videoResult.secure_url
-      };
+      data.biometricLivenessPublicId = videoResult.public_id;
+      data.biometricLivenessUrl = videoResult.secure_url;
     }
 
-    // Update user verification
-    user.verification.biometric = {
-      verified: false,
-      status: 'pending',
-      selfieImage: {
-        public_id: selfieResult.public_id,
-        url: selfieResult.secure_url
-      },
-      livenessVideo,
-      verifiedAt: null,
-      rejectionReason: null
-    };
-
-    await user.save();
+    await prisma.user.update({ where: { id: req.user.id }, data });
 
     res.status(200).json({
       success: true,
@@ -514,7 +641,6 @@ const verifyBiometric = asyncHandler(async (req, res, next) => {
         status: 'pending'
       }
     });
-
   } catch (error) {
     return next(new ErrorResponse('Biometric upload failed', 500));
   }
@@ -530,33 +656,40 @@ const getReviews = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Invalid role', 400));
   }
 
-  const Review = require('../models/Review');
-
-  let sortOptions = { createdAt: -1 };
-  if (sortBy === 'highest') sortOptions = { rating: -1, createdAt: -1 };
-  if (sortBy === 'lowest') sortOptions = { rating: 1, createdAt: -1 };
+  let orderBy = [{ createdAt: 'desc' }];
+  if (sortBy === 'highest') orderBy = [{ rating: 'desc' }, { createdAt: 'desc' }];
+  if (sortBy === 'lowest') orderBy = [{ rating: 'asc' }, { createdAt: 'desc' }];
 
   // ?role=owner|borrower scopes to reviews received in that role only, so a
   // 'both' user's public profile can show owner reviews and buyer reviews
   // separately instead of one blended list.
-  const query = { revieweeId: req.params.id, ...(role && { revieweeRole: role }) };
+  const where = { revieweeId: req.params.id, ...(role && { revieweeRole: role }) };
 
-  const reviews = await Review.find(query)
-    .populate('reviewerId', 'fullName avatar')
-    .populate('listingId', 'title')
-    .sort(sortOptions)
-    .limit(limit * 1)
-    .skip((page - 1) * limit);
-
-  const total = await Review.countDocuments(query);
+  const [reviews, total] = await Promise.all([
+    prisma.review.findMany({
+      where,
+      include: {
+        reviewer: { select: { id: true, fullName: true, avatarUrl: true, avatarPublicId: true } },
+        listing: { select: { id: true, title: true } }
+      },
+      orderBy,
+      skip: (page - 1) * limit,
+      take: Number(limit)
+    }),
+    prisma.review.count({ where })
+  ]);
 
   res.status(200).json({
     success: true,
     data: {
-      reviews,
+      reviews: reviews.map((r) => ({
+        ...r,
+        reviewerId: { ...r.reviewer, avatar: { public_id: r.reviewer.avatarPublicId, url: r.reviewer.avatarUrl } },
+        listingId: r.listing
+      })),
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page: Number(page),
+        limit: Number(limit),
         total,
         totalPages: Math.ceil(total / limit)
       }
@@ -582,8 +715,7 @@ const addReview = asyncHandler(async (req, res, next) => {
   }
 
   // Check if booking exists and is completed
-  const Booking = require('../models/Booking');
-  const booking = await Booking.findById(bookingId);
+  const booking = await prisma.booking.findUnique({ where: { id: bookingId } });
 
   if (!booking) {
     return next(new ErrorResponse('Booking not found', 404));
@@ -594,16 +726,13 @@ const addReview = asyncHandler(async (req, res, next) => {
   }
 
   // Check if user was part of this booking
-  if (booking.renter.toString() !== req.user.id && booking.owner.toString() !== req.user.id) {
+  if (booking.renterId !== req.user.id && booking.ownerId !== req.user.id) {
     return next(new ErrorResponse('Not authorized to review this booking', 403));
   }
 
   // Check if review already exists
-  const Review = require('../models/Review');
-  const existingReview = await Review.findOne({
-    bookingId,
-    reviewerId: req.user.id,
-    revieweeId: req.params.id
+  const existingReview = await prisma.review.findUnique({
+    where: { bookingId_reviewerId_revieweeId: { bookingId, reviewerId: req.user.id, revieweeId: req.params.id } }
   });
 
   if (existingReview) {
@@ -611,36 +740,47 @@ const addReview = asyncHandler(async (req, res, next) => {
   }
 
   // Create review — revieweeRole records which hat the reviewee was
-  // wearing in this booking, so ownerProfile/buyerProfile ratings (updated
-  // by Review's post-save hook) stay independent.
-  const revieweeRole = booking.owner.toString() === req.params.id ? 'owner' : 'borrower';
-  const review = await Review.create({
-    bookingId,
-    reviewerId: req.user.id,
-    revieweeId: req.params.id,
-    revieweeRole,
-    listingId: booking.listing,
-    rating,
-    comment
+  // wearing in this booking, so ownerProfile/buyerProfile ratings stay
+  // independent. The review create and the user's rolled-up rating update
+  // are wrapped in a transaction (the old Mongo version did them as two
+  // separate non-atomic saves).
+  const revieweeRole = booking.ownerId === req.params.id ? 'owner' : 'borrower';
+
+  const review = await prisma.$transaction(async (tx) => {
+    const created = await tx.review.create({
+      data: {
+        id: crypto.randomUUID(),
+        bookingId,
+        reviewerId: req.user.id,
+        revieweeId: req.params.id,
+        revieweeRole,
+        listingId: booking.listingId,
+        rating,
+        comment
+      }
+    });
+
+    const agg = await tx.review.aggregate({ where: { revieweeId: req.params.id }, _avg: { rating: true }, _count: true });
+
+    await tx.user.update({
+      where: { id: req.params.id },
+      data: { ratingAverage: agg._avg.rating || 0, ratingCount: agg._count }
+    });
+
+    return created;
   });
 
-  // Update user's rating
-  const user = await User.findById(req.params.id);
-  const totalReviews = await Review.countDocuments({ revieweeId: req.params.id });
-  const avgRating = await Review.aggregate([
-    { $match: { revieweeId: user._id } },
-    { $group: { _id: null, avgRating: { $avg: '$rating' } } }
-  ]);
-
-  user.rating.average = avgRating[0]?.avgRating || 0;
-  user.rating.count = totalReviews;
-  await user.save({ validateBeforeSave: false });
-
-  await review.populate('reviewerId', 'fullName avatar');
+  const populated = await prisma.review.findUnique({
+    where: { id: review.id },
+    include: { reviewer: { select: { id: true, fullName: true, avatarUrl: true, avatarPublicId: true } } }
+  });
 
   res.status(201).json({
     success: true,
-    data: review
+    data: {
+      ...populated,
+      reviewerId: { ...populated.reviewer, avatar: { public_id: populated.reviewer.avatarPublicId, url: populated.reviewer.avatarUrl } }
+    }
   });
 });
 
@@ -654,17 +794,18 @@ const toggleBlock = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Cannot block yourself', 400));
   }
 
-  const user = await User.findById(req.user.id);
-  const idx = user.blockedUsers.findIndex((id) => id.toString() === req.params.id);
+  const existing = await prisma.userBlock.findUnique({
+    where: { blockerId_blockedId: { blockerId: req.user.id, blockedId: req.params.id } }
+  });
+
   let blocked;
-  if (idx === -1) {
-    user.blockedUsers.push(req.params.id);
-    blocked = true;
-  } else {
-    user.blockedUsers.splice(idx, 1);
+  if (existing) {
+    await prisma.userBlock.delete({ where: { blockerId_blockedId: { blockerId: req.user.id, blockedId: req.params.id } } });
     blocked = false;
+  } else {
+    await prisma.userBlock.create({ data: { blockerId: req.user.id, blockedId: req.params.id } });
+    blocked = true;
   }
-  await user.save({ validateBeforeSave: false });
 
   res.json({ success: true, data: { blocked } });
 });
@@ -681,19 +822,21 @@ const reportUser = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('A reason is required', 400));
   }
 
-  const reportedUser = await User.findById(req.params.id);
+  const reportedUser = await prisma.user.findUnique({ where: { id: req.params.id } });
   if (!reportedUser) {
     return next(new ErrorResponse('User not found', 404));
   }
 
-  reportedUser.reports.push({
-    reportedBy: req.user.id,
-    reason,
-    description,
-    conversationId: conversationId || undefined,
-    createdAt: new Date()
+  await prisma.userReport.create({
+    data: {
+      id: crypto.randomUUID(),
+      reportedUserId: req.params.id,
+      reportedById: req.user.id,
+      reason,
+      description,
+      conversationId: conversationId || undefined
+    }
   });
-  await reportedUser.save({ validateBeforeSave: false });
 
   res.status(201).json({ success: true, message: 'Report submitted. Our team will review it.' });
 });
@@ -701,9 +844,9 @@ const reportUser = asyncHandler(async (req, res, next) => {
 // @desc    Search users for dispute filing
 // @route   GET /api/v1/users/search
 // @access  Private
-const searchUsers = asyncHandler(async (req, res, next) => {
+const searchUsers = asyncHandler(async (req, res) => {
   const { query } = req.query;
-  
+
   if (!query || query.trim().length < 2) {
     return res.json({
       success: true,
@@ -712,21 +855,23 @@ const searchUsers = asyncHandler(async (req, res, next) => {
   }
 
   // Search by name, email, or phone
-  const users = await User.find({
-    _id: { $ne: req.user._id }, // Exclude current user
-    status: 'active',
-    $or: [
-      { fullName: new RegExp(query, 'i') },
-      { email: new RegExp(query, 'i') },
-      { phone: new RegExp(query, 'i') }
-    ]
-  })
-  .select('_id fullName email phone avatar role')
-  .limit(20);
+  const users = await prisma.user.findMany({
+    where: {
+      id: { not: req.user.id }, // Exclude current user
+      status: 'active',
+      OR: [
+        { fullName: { contains: query, mode: 'insensitive' } },
+        { email: { contains: query, mode: 'insensitive' } },
+        { phone: { contains: query, mode: 'insensitive' } }
+      ]
+    },
+    select: { id: true, fullName: true, email: true, phone: true, avatarUrl: true, avatarPublicId: true, role: true },
+    take: 20
+  });
 
   res.json({
     success: true,
-    data: users
+    data: users.map((u) => ({ ...u, avatar: { public_id: u.avatarPublicId, url: u.avatarUrl } }))
   });
 });
 
