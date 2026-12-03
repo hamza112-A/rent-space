@@ -106,3 +106,5 @@ router.delete('/:id', protect, authorize('admin'), asyncHandler(async (req, res)
 }));
 
 module.exports = router;
+module.exports.CATEGORY_INCLUDE = CATEGORY_INCLUDE;
+module.exports.serializeCategory = serializeCategory;
