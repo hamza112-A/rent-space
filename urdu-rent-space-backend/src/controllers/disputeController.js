@@ -1,14 +1,12 @@
-const Dispute = require('../models/Dispute');
-const User = require('../models/User');
-const Booking = require('../models/Booking');
-const Listing = require('../models/Listing');
-const Payment = require('../models/Payment');
+const crypto = require('crypto');
+const prisma = require('../config/prisma');
 const asyncHandler = require('../middleware/asyncHandler');
 const ErrorResponse = require('../utils/errorResponse');
 const config = require('../config/env');
 const stripe = require('stripe')(config.STRIPE_SECRET_KEY);
 const { uploadToCloudinary } = require('../services/uploadService');
 const { logAdminAction } = require('../utils/adminAudit');
+const { DISPUTE_LIST_INCLUDE, DISPUTE_DETAIL_INCLUDE, serializeDispute } = require('../services/disputeService');
 
 // @desc    Create a new dispute
 // @route   POST /api/v1/disputes
@@ -26,30 +24,27 @@ exports.createDispute = asyncHandler(async (req, res, next) => {
   } = req.body;
 
   // Verify respondent exists
-  const respondent = await User.findById(respondentId);
+  const respondent = await prisma.user.findUnique({ where: { id: respondentId } });
   if (!respondent) {
     return next(new ErrorResponse('Respondent user not found', 404));
   }
 
   // Verify booking if provided
   if (bookingId) {
-    const booking = await Booking.findById(bookingId);
+    const booking = await prisma.booking.findUnique({ where: { id: bookingId } });
     if (!booking) {
       return next(new ErrorResponse('Booking not found', 404));
     }
-    
+
     // Verify user is part of the booking
-    if (
-      booking.renter.toString() !== req.user._id.toString() &&
-      booking.owner.toString() !== req.user._id.toString()
-    ) {
+    if (booking.renterId !== req.user.id && booking.ownerId !== req.user.id) {
       return next(new ErrorResponse('You are not authorized to dispute this booking', 403));
     }
   }
 
   // Verify listing if provided
   if (listingId) {
-    const listing = await Listing.findById(listingId);
+    const listing = await prisma.listing.findUnique({ where: { id: listingId } });
     if (!listing) {
       return next(new ErrorResponse('Listing not found', 404));
     }
@@ -75,37 +70,49 @@ exports.createDispute = asyncHandler(async (req, res, next) => {
     try { parsedEvidence = JSON.parse(evidence); } catch { parsedEvidence = []; }
   }
 
-  // Create dispute
-  const dispute = await Dispute.create({
-    complainant: req.user._id,
-    respondent: respondentId,
-    booking: bookingId,
-    listing: listingId,
-    category,
-    subject,
-    description,
-    evidence: [...(parsedEvidence || []), ...uploadedEvidence],
-    requestedAmount,
-    timeline: [{
-      action: 'Dispute created',
-      performedBy: req.user._id,
-      timestamp: new Date()
-    }]
+  const allEvidence = [...(parsedEvidence || []), ...uploadedEvidence];
+
+  const created = await prisma.dispute.create({
+    data: {
+      id: crypto.randomUUID(),
+      disputeId: `PENDING-${crypto.randomUUID()}`, // placeholder, replaced below once `seq` is known; satisfies the unique constraint in the meantime
+      complainantId: req.user.id,
+      respondentId,
+      bookingId: bookingId || null,
+      listingId: listingId || null,
+      category,
+      subject,
+      description,
+      requestedAmount,
+      evidence: {
+        create: allEvidence.map((e) => ({
+          id: crypto.randomUUID(),
+          type: e.type || 'image',
+          url: e.url,
+          description: e.description
+        }))
+      },
+      timeline: {
+        create: [{ id: crypto.randomUUID(), action: 'Dispute created', performedById: req.user.id }]
+      }
+    }
   });
 
-  // Populate for response
-  await dispute.populate([
-    { path: 'complainant', select: 'fullName email phone avatar' },
-    { path: 'respondent', select: 'fullName email phone avatar' },
-    { path: 'booking', select: 'bookingId startDate endDate pricing' },
-    { path: 'listing', select: 'title images' }
-  ]);
+  // disputeId is derived from the DB-assigned `seq` (a real Postgres
+  // sequence via autoincrement) instead of the old countDocuments()-based
+  // scheme, which had a race condition under concurrent dispute creation —
+  // see migration plan.
+  const dispute = await prisma.dispute.update({
+    where: { id: created.id },
+    data: { disputeId: `DSP-${Date.now()}-${String(created.seq).padStart(5, '0')}` },
+    include: DISPUTE_DETAIL_INCLUDE
+  });
 
-  // TODO: Notify super admins (User.find({ isSuperAdmin: true })) about new dispute
+  // TODO: Notify super admins (prisma.user.findMany({ where: { isSuperAdmin: true } })) about new dispute
 
   res.status(201).json({
     success: true,
-    data: dispute
+    data: serializeDispute(dispute)
   });
 });
 
@@ -115,35 +122,26 @@ exports.createDispute = asyncHandler(async (req, res, next) => {
 // NOTE: Regular users only see disputes they filed (as complainant).
 //       Respondents should NOT see disputes filed against them - only super admin handles those.
 //       Admins/SuperAdmins can see all disputes via /admin/all endpoint.
-exports.getMyDisputes = asyncHandler(async (req, res, next) => {
+exports.getMyDisputes = asyncHandler(async (req, res) => {
   const { status, category } = req.query;
-  
+
   // Regular users only see disputes they filed (as complainant)
   // Disputes filed against them go to super admin, not to them directly
-  const query = {
-    complainant: req.user._id
-  };
+  const where = { complainantId: req.user.id };
 
-  if (status) {
-    query.status = status;
-  }
+  if (status) where.status = status;
+  if (category) where.category = category;
 
-  if (category) {
-    query.category = category;
-  }
-
-  const disputes = await Dispute.find(query)
-    .populate('complainant', 'fullName email avatar')
-    .populate('respondent', 'fullName email avatar')
-    .populate('booking', 'bookingId startDate endDate pricing')
-    .populate('listing', 'title images')
-    .populate('assignedTo', 'fullName email')
-    .sort({ createdAt: -1 });
+  const disputes = await prisma.dispute.findMany({
+    where,
+    include: DISPUTE_LIST_INCLUDE,
+    orderBy: { createdAt: 'desc' }
+  });
 
   res.json({
     success: true,
     count: disputes.length,
-    data: disputes
+    data: disputes.map(serializeDispute)
   });
 });
 
@@ -151,15 +149,10 @@ exports.getMyDisputes = asyncHandler(async (req, res, next) => {
 // @route   GET /api/v1/disputes/:id
 // @access  Private (Only complainant, respondent, or admin)
 exports.getDispute = asyncHandler(async (req, res, next) => {
-  const dispute = await Dispute.findById(req.params.id)
-    .populate('complainant', 'fullName email phone avatar')
-    .populate('respondent', 'fullName email phone avatar')
-    .populate('booking', 'bookingId startDate endDate pricing')
-    .populate('listing', 'title images location')
-    .populate('assignedTo', 'fullName email')
-    .populate('resolution.resolvedBy', 'fullName')
-    .populate('messages.sender', 'fullName avatar')
-    .populate('timeline.performedBy', 'fullName');
+  const dispute = await prisma.dispute.findUnique({
+    where: { id: req.params.id },
+    include: DISPUTE_DETAIL_INCLUDE
+  });
 
   if (!dispute) {
     return next(new ErrorResponse('Dispute not found', 404));
@@ -167,17 +160,13 @@ exports.getDispute = asyncHandler(async (req, res, next) => {
 
   // PRIVACY CHECK: Only allow access to complainant or admin
   // Respondents should NOT see disputes filed against them - super admin handles those
-  if (
-    dispute.complainant._id.toString() !== req.user._id.toString() &&
-    !req.user.isSuperAdmin &&
-    !req.user.isAdmin
-  ) {
+  if (dispute.complainantId !== req.user.id && !req.user.isSuperAdmin && !req.user.isAdmin) {
     return next(new ErrorResponse('Not authorized to view this dispute', 403));
   }
 
   res.json({
     success: true,
-    data: dispute
+    data: serializeDispute(dispute)
   });
 });
 
@@ -187,7 +176,7 @@ exports.getDispute = asyncHandler(async (req, res, next) => {
 exports.addDisputeMessage = asyncHandler(async (req, res, next) => {
   const { content, attachments } = req.body;
 
-  const dispute = await Dispute.findById(req.params.id);
+  const dispute = await prisma.dispute.findUnique({ where: { id: req.params.id } });
 
   if (!dispute) {
     return next(new ErrorResponse('Dispute not found', 404));
@@ -196,7 +185,7 @@ exports.addDisputeMessage = asyncHandler(async (req, res, next) => {
   // Determine sender role - only complainant and admin can message
   // Respondents should not have access to disputes filed against them
   let senderRole;
-  if (dispute.complainant.toString() === req.user._id.toString()) {
+  if (dispute.complainantId === req.user.id) {
     senderRole = 'complainant';
   } else if (req.user.isSuperAdmin || req.user.isAdmin) {
     senderRole = 'admin';
@@ -204,36 +193,36 @@ exports.addDisputeMessage = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Not authorized to message in this dispute', 403));
   }
 
-  // Add message
-  dispute.messages.push({
-    sender: req.user._id,
-    senderRole,
-    content,
-    attachments: attachments || [],
-    timestamp: new Date()
-  });
-
-  // Update timeline
-  dispute.timeline.push({
-    action: `${senderRole.charAt(0).toUpperCase() + senderRole.slice(1)} added a message`,
-    performedBy: req.user._id,
-    timestamp: new Date()
-  });
-
-  await dispute.save();
-
-  // Populate the latest message
-  await dispute.populate([
-    { path: 'messages.sender', select: 'fullName avatar' },
-    { path: 'complainant', select: 'fullName email' },
-    { path: 'respondent', select: 'fullName email' }
+  await prisma.$transaction([
+    prisma.disputeMessage.create({
+      data: {
+        id: crypto.randomUUID(),
+        disputeId: dispute.id,
+        senderId: req.user.id,
+        senderRole,
+        content,
+        attachments: {
+          create: (attachments || []).map((a) => ({ id: crypto.randomUUID(), type: a.type, url: a.url }))
+        }
+      }
+    }),
+    prisma.disputeTimelineEntry.create({
+      data: {
+        id: crypto.randomUUID(),
+        disputeId: dispute.id,
+        action: `${senderRole.charAt(0).toUpperCase() + senderRole.slice(1)} added a message`,
+        performedById: req.user.id
+      }
+    })
   ]);
+
+  const updated = await prisma.dispute.findUnique({ where: { id: dispute.id }, include: DISPUTE_DETAIL_INCLUDE });
 
   // TODO: Send notification to other party
 
   res.json({
     success: true,
-    data: dispute
+    data: serializeDispute(updated)
   });
 });
 
@@ -243,74 +232,73 @@ exports.addDisputeMessage = asyncHandler(async (req, res, next) => {
 exports.respondToDispute = asyncHandler(async (req, res, next) => {
   const { response, evidence } = req.body;
 
-  const dispute = await Dispute.findById(req.params.id);
+  const dispute = await prisma.dispute.findUnique({ where: { id: req.params.id } });
 
   if (!dispute) {
     return next(new ErrorResponse('Dispute not found', 404));
   }
 
   // Verify user is the respondent
-  if (dispute.respondent.toString() !== req.user._id.toString()) {
+  if (dispute.respondentId !== req.user.id) {
     return next(new ErrorResponse('Only the respondent can submit a response', 403));
   }
 
-  if (dispute.respondentResponse.submitted) {
+  if (dispute.respondentResponseSubmitted) {
     return next(new ErrorResponse('Response already submitted', 400));
   }
 
-  // Update respondent response
-  dispute.respondentResponse = {
-    submitted: true,
-    submittedAt: new Date(),
-    response,
-    evidence: evidence || []
-  };
+  await prisma.$transaction([
+    prisma.dispute.update({
+      where: { id: dispute.id },
+      data: {
+        respondentResponseSubmitted: true,
+        respondentResponseSubmittedAt: new Date(),
+        respondentResponseText: response,
+        status: 'under_review',
+        respondentEvidence: {
+          create: (evidence || []).map((e) => ({ id: crypto.randomUUID(), type: e.type, url: e.url, description: e.description }))
+        }
+      }
+    }),
+    prisma.disputeTimelineEntry.create({
+      data: { id: crypto.randomUUID(), disputeId: dispute.id, action: 'Respondent submitted response', performedById: req.user.id }
+    })
+  ]);
 
-  // Update status
-  dispute.status = 'under_review';
-
-  // Update timeline
-  dispute.timeline.push({
-    action: 'Respondent submitted response',
-    performedBy: req.user._id,
-    timestamp: new Date()
-  });
-
-  await dispute.save();
+  const updated = await prisma.dispute.findUnique({ where: { id: dispute.id }, include: DISPUTE_DETAIL_INCLUDE });
 
   res.json({
     success: true,
-    data: dispute
+    data: serializeDispute(updated)
   });
 });
 
 // @desc    Get all disputes (Admin only)
 // @route   GET /api/v1/disputes/admin/all
 // @access  Private/Admin
-exports.getAllDisputes = asyncHandler(async (req, res, next) => {
+exports.getAllDisputes = asyncHandler(async (req, res) => {
   const { status, priority, category, assignedTo } = req.query;
   const page = parseInt(req.query.page, 10) || 1;
   const limit = parseInt(req.query.limit, 10) || 20;
   const skip = (page - 1) * limit;
 
-  const query = {};
+  const where = {};
 
-  if (status) query.status = status;
-  if (priority) query.priority = priority;
-  if (category) query.category = category;
-  if (assignedTo) query.assignedTo = assignedTo;
+  if (status) where.status = status;
+  if (priority) where.priority = priority;
+  if (category) where.category = category;
+  if (assignedTo) where.assignedToId = assignedTo;
 
-  const total = await Dispute.countDocuments(query);
-
-  const disputes = await Dispute.find(query)
-    .populate('complainant', 'fullName email avatar')
-    .populate('respondent', 'fullName email avatar')
-    .populate('booking', 'bookingId')
-    .populate('listing', 'title')
-    .populate('assignedTo', 'fullName')
-    .sort({ priority: -1, createdAt: -1 })
-    .limit(limit)
-    .skip(skip);
+  const [total, disputes] = await Promise.all([
+    prisma.dispute.count({ where }),
+    prisma.dispute.findMany({
+      where,
+      include: DISPUTE_LIST_INCLUDE,
+      orderBy: [{ priority: 'desc' }, { createdAt: 'desc' }],
+      take: limit,
+      skip
+    })
+  ]);
 
   res.json({
     success: true,
@@ -318,7 +306,7 @@ exports.getAllDisputes = asyncHandler(async (req, res, next) => {
     total,
     page,
     pages: Math.ceil(total / limit),
-    data: disputes
+    data: disputes.map(serializeDispute)
   });
 });
 
@@ -328,35 +316,40 @@ exports.getAllDisputes = asyncHandler(async (req, res, next) => {
 exports.assignDispute = asyncHandler(async (req, res, next) => {
   const { adminId } = req.body;
 
-  const dispute = await Dispute.findById(req.params.id);
+  const dispute = await prisma.dispute.findUnique({ where: { id: req.params.id } });
 
   if (!dispute) {
     return next(new ErrorResponse('Dispute not found', 404));
   }
 
   // Verify admin exists and is admin/superadmin
-  const admin = await User.findById(adminId);
+  const admin = await prisma.user.findUnique({ where: { id: adminId } });
   if (!admin || (!admin.isAdmin && !admin.isSuperAdmin)) {
     return next(new ErrorResponse('Invalid admin user', 400));
   }
 
-  dispute.assignedTo = adminId;
-  dispute.assignedAt = new Date();
-  dispute.status = 'investigating';
+  await prisma.$transaction([
+    prisma.dispute.update({
+      where: { id: dispute.id },
+      data: { assignedToId: adminId, assignedAt: new Date(), status: 'investigating' }
+    }),
+    prisma.disputeTimelineEntry.create({
+      data: {
+        id: crypto.randomUUID(),
+        disputeId: dispute.id,
+        action: `Dispute assigned to ${admin.fullName}`,
+        performedById: req.user.id
+      }
+    })
+  ]);
 
-  dispute.timeline.push({
-    action: `Dispute assigned to ${admin.fullName}`,
-    performedBy: req.user._id,
-    timestamp: new Date()
-  });
+  logAdminAction(req, { action: `Dispute assigned to ${admin.fullName}`, targetType: 'dispute', targetId: dispute.id, details: { adminId } });
 
-  await dispute.save();
-
-  logAdminAction(req, { action: `Dispute assigned to ${admin.fullName}`, targetType: 'dispute', targetId: dispute._id, details: { adminId } });
+  const updated = await prisma.dispute.findUnique({ where: { id: dispute.id }, include: DISPUTE_DETAIL_INCLUDE });
 
   res.json({
     success: true,
-    data: dispute
+    data: serializeDispute(updated)
   });
 });
 
@@ -366,41 +359,44 @@ exports.assignDispute = asyncHandler(async (req, res, next) => {
 exports.updateDisputeStatus = asyncHandler(async (req, res, next) => {
   const { status, priority, internalNote } = req.body;
 
-  const dispute = await Dispute.findById(req.params.id);
+  const dispute = await prisma.dispute.findUnique({ where: { id: req.params.id } });
 
   if (!dispute) {
     return next(new ErrorResponse('Dispute not found', 404));
   }
 
-  if (status) {
-    dispute.status = status;
-  }
+  const data = {};
+  if (status) data.status = status;
+  if (priority) data.priority = priority;
 
-  if (priority) {
-    dispute.priority = priority;
-  }
+  await prisma.$transaction(async (tx) => {
+    if (Object.keys(data).length) {
+      await tx.dispute.update({ where: { id: dispute.id }, data });
+    }
 
-  if (internalNote) {
-    dispute.internalNotes.push({
-      note: internalNote,
-      createdBy: req.user._id,
-      createdAt: new Date()
+    if (internalNote) {
+      await tx.disputeInternalNote.create({
+        data: { id: crypto.randomUUID(), disputeId: dispute.id, note: internalNote, createdById: req.user.id }
+      });
+    }
+
+    await tx.disputeTimelineEntry.create({
+      data: {
+        id: crypto.randomUUID(),
+        disputeId: dispute.id,
+        action: `Status updated to ${status || dispute.status}`,
+        performedById: req.user.id
+      }
     });
-  }
-
-  dispute.timeline.push({
-    action: `Status updated to ${status}`,
-    performedBy: req.user._id,
-    timestamp: new Date()
   });
 
-  await dispute.save();
+  logAdminAction(req, { action: `Dispute status updated to ${status || dispute.status}`, targetType: 'dispute', targetId: dispute.id, details: { status, priority, internalNote } });
 
-  logAdminAction(req, { action: `Dispute status updated to ${status || dispute.status}`, targetType: 'dispute', targetId: dispute._id, details: { status, priority, internalNote } });
+  const updated = await prisma.dispute.findUnique({ where: { id: dispute.id }, include: DISPUTE_DETAIL_INCLUDE });
 
   res.json({
     success: true,
-    data: dispute
+    data: serializeDispute(updated)
   });
 });
 
@@ -410,23 +406,10 @@ exports.updateDisputeStatus = asyncHandler(async (req, res, next) => {
 exports.resolveDispute = asyncHandler(async (req, res, next) => {
   const { decision, explanation, action, awardedAmount } = req.body;
 
-  const dispute = await Dispute.findById(req.params.id);
+  const dispute = await prisma.dispute.findUnique({ where: { id: req.params.id } });
 
   if (!dispute) {
     return next(new ErrorResponse('Dispute not found', 404));
-  }
-
-  dispute.status = 'resolved';
-  dispute.resolution = {
-    decision,
-    explanation,
-    action,
-    resolvedBy: req.user._id,
-    resolvedAt: new Date()
-  };
-
-  if (awardedAmount !== undefined) {
-    dispute.awardedAmount = awardedAmount;
   }
 
   // Give a resolution with action=refund_issued an actual financial effect —
@@ -435,31 +418,35 @@ exports.resolveDispute = asyncHandler(async (req, res, next) => {
   // the only real payment gateway integrated today; manual-rail refunds
   // (JazzCash/Easypaisa/bank) still require admin follow-up outside the app.
   let refundResult = null;
-  if (action === 'refund_issued' && awardedAmount > 0 && dispute.booking) {
-    const payment = await Payment.findOne({
-      booking: dispute.booking,
-      status: 'completed',
-      method: 'stripe'
-    }).sort({ createdAt: -1 });
+  if (action === 'refund_issued' && awardedAmount > 0 && dispute.bookingId) {
+    const payment = await prisma.payment.findFirst({
+      where: { bookingId: dispute.bookingId, status: 'completed', method: 'stripe' },
+      orderBy: { createdAt: 'desc' }
+    });
 
     if (payment?.stripePaymentIntentId) {
-      const refundableAmount = Math.min(awardedAmount, payment.amount.total - (payment.refund?.amount || 0));
+      const refundableAmount = Math.min(awardedAmount, Number(payment.amountTotal) - Number(payment.refundAmount || 0));
       if (refundableAmount > 0) {
         try {
           const refund = await stripe.refunds.create({
             payment_intent: payment.stripePaymentIntentId,
             amount: Math.round(refundableAmount * 100),
-            metadata: { disputeId: dispute._id.toString() }
+            metadata: { disputeId: dispute.id }
           });
 
-          payment.refund.amount = (payment.refund?.amount || 0) + refundableAmount;
-          payment.refund.reason = `Dispute resolution: ${dispute.disputeId}`;
-          payment.refund.status = 'completed';
-          payment.refund.processedAt = new Date();
-          payment.refund.refundId = refund.id;
-          payment.status = payment.refund.amount >= payment.amount.total ? 'refunded' : 'partial_refund';
-          payment.refundedAt = new Date();
-          await payment.save();
+          const newRefundAmount = Number(payment.refundAmount || 0) + refundableAmount;
+          await prisma.payment.update({
+            where: { id: payment.id },
+            data: {
+              refundAmount: newRefundAmount,
+              refundReason: `Dispute resolution: ${dispute.disputeId}`,
+              refundStatus: 'completed',
+              refundProcessedAt: new Date(),
+              refundId: refund.id,
+              status: newRefundAmount >= Number(payment.amountTotal) ? 'refunded' : 'partial_refund',
+              refundedAt: new Date()
+            }
+          });
 
           refundResult = { refunded: true, amount: refundableAmount, refundId: refund.id };
         } catch (err) {
@@ -471,30 +458,45 @@ exports.resolveDispute = asyncHandler(async (req, res, next) => {
     }
   }
 
-  dispute.timeline.push({
-    action: 'Dispute resolved',
-    performedBy: req.user._id,
-    timestamp: new Date(),
-    notes: refundResult?.refunded
-      ? `${decision} — PKR ${refundResult.amount} refunded`
-      : decision
-  });
-
-  await dispute.save();
+  await prisma.$transaction([
+    prisma.dispute.update({
+      where: { id: dispute.id },
+      data: {
+        status: 'resolved',
+        resolutionDecision: decision,
+        resolutionExplanation: explanation,
+        resolutionAction: action,
+        resolvedById: req.user.id,
+        resolvedAt: new Date(),
+        ...(awardedAmount !== undefined ? { awardedAmount } : {})
+      }
+    }),
+    prisma.disputeTimelineEntry.create({
+      data: {
+        id: crypto.randomUUID(),
+        disputeId: dispute.id,
+        action: 'Dispute resolved',
+        performedById: req.user.id,
+        notes: refundResult?.refunded ? `${decision} — PKR ${refundResult.amount} refunded` : decision
+      }
+    })
+  ]);
 
   // TODO: Send notification to both parties
 
   logAdminAction(req, {
     action: `Dispute resolved: ${decision}`,
     targetType: 'dispute',
-    targetId: dispute._id,
+    targetId: dispute.id,
     details: { decision, action, awardedAmount, refund: refundResult }
   });
+
+  const updated = await prisma.dispute.findUnique({ where: { id: dispute.id }, include: DISPUTE_DETAIL_INCLUDE });
 
   res.json({
     success: true,
     refund: refundResult,
-    data: dispute
+    data: serializeDispute(updated)
   });
 });
 
@@ -504,76 +506,60 @@ exports.resolveDispute = asyncHandler(async (req, res, next) => {
 exports.closeDispute = asyncHandler(async (req, res, next) => {
   const { closureReason } = req.body;
 
-  const dispute = await Dispute.findById(req.params.id);
+  const dispute = await prisma.dispute.findUnique({ where: { id: req.params.id } });
 
   if (!dispute) {
     return next(new ErrorResponse('Dispute not found', 404));
   }
 
-  dispute.status = 'closed';
-  dispute.closedAt = new Date();
-  dispute.closureReason = closureReason;
+  await prisma.$transaction([
+    prisma.dispute.update({
+      where: { id: dispute.id },
+      data: { status: 'closed', closedAt: new Date(), closureReason }
+    }),
+    prisma.disputeTimelineEntry.create({
+      data: { id: crypto.randomUUID(), disputeId: dispute.id, action: 'Dispute closed', performedById: req.user.id, notes: closureReason }
+    })
+  ]);
 
-  dispute.timeline.push({
-    action: 'Dispute closed',
-    performedBy: req.user._id,
-    timestamp: new Date(),
-    notes: closureReason
-  });
+  logAdminAction(req, { action: 'Dispute closed', targetType: 'dispute', targetId: dispute.id, details: { closureReason } });
 
-  await dispute.save();
-
-  logAdminAction(req, { action: 'Dispute closed', targetType: 'dispute', targetId: dispute._id, details: { closureReason } });
+  const updated = await prisma.dispute.findUnique({ where: { id: dispute.id }, include: DISPUTE_DETAIL_INCLUDE });
 
   res.json({
     success: true,
-    data: dispute
+    data: serializeDispute(updated)
   });
 });
 
 // @desc    Get dispute statistics (Admin)
 // @route   GET /api/v1/disputes/admin/statistics
 // @access  Private/Admin
-exports.getDisputeStatistics = asyncHandler(async (req, res, next) => {
-  const stats = await Dispute.aggregate([
-    {
-      $facet: {
-        byStatus: [
-          { $group: { _id: '$status', count: { $sum: 1 } } }
-        ],
-        byCategory: [
-          { $group: { _id: '$category', count: { $sum: 1 } } }
-        ],
-        byPriority: [
-          { $group: { _id: '$priority', count: { $sum: 1 } } }
-        ],
-        totalAwarded: [
-          { $group: { _id: null, total: { $sum: '$awardedAmount' } } }
-        ],
-        avgResolutionTime: [
-          {
-            $match: { status: 'resolved', 'resolution.resolvedAt': { $exists: true } }
-          },
-          {
-            $project: {
-              resolutionTime: {
-                $subtract: ['$resolution.resolvedAt', '$createdAt']
-              }
-            }
-          },
-          {
-            $group: {
-              _id: null,
-              avgTime: { $avg: '$resolutionTime' }
-            }
-          }
-        ]
-      }
-    }
+exports.getDisputeStatistics = asyncHandler(async (req, res) => {
+  // The old $facet pipeline becomes several parallel queries — see migration plan.
+  const [byStatus, byCategory, byPriority, totalAwardedAgg, resolvedDurations] = await Promise.all([
+    prisma.dispute.groupBy({ by: ['status'], _count: { _all: true } }),
+    prisma.dispute.groupBy({ by: ['category'], _count: { _all: true } }),
+    prisma.dispute.groupBy({ by: ['priority'], _count: { _all: true } }),
+    prisma.dispute.aggregate({ _sum: { awardedAmount: true } }),
+    prisma.dispute.findMany({
+      where: { status: 'resolved', resolvedAt: { not: null } },
+      select: { createdAt: true, resolvedAt: true }
+    })
   ]);
+
+  const avgTime = resolvedDurations.length
+    ? resolvedDurations.reduce((sum, d) => sum + (d.resolvedAt.getTime() - d.createdAt.getTime()), 0) / resolvedDurations.length
+    : null;
 
   res.json({
     success: true,
-    data: stats[0]
+    data: {
+      byStatus: byStatus.map((r) => ({ _id: r.status, count: r._count._all })),
+      byCategory: byCategory.map((r) => ({ _id: r.category, count: r._count._all })),
+      byPriority: byPriority.map((r) => ({ _id: r.priority, count: r._count._all })),
+      totalAwarded: [{ _id: null, total: Number(totalAwardedAgg._sum.awardedAmount || 0) }],
+      avgResolutionTime: [{ _id: null, avgTime }]
+    }
   });
 });
