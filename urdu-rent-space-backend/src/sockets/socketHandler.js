@@ -1,5 +1,5 @@
 const jwt = require('jsonwebtoken');
-const User = require('../models/User');
+const prisma = require('../config/prisma');
 const config = require('../config/env');
 
 const socketHandler = (io) => {
@@ -13,8 +13,8 @@ const socketHandler = (io) => {
       }
 
       const decoded = jwt.verify(token, config.JWT_SECRET);
-      const user = await User.findById(decoded.id).select('-password');
-      
+      const user = await prisma.user.findUnique({ where: { id: decoded.id } });
+
       if (!user) {
         return next(new Error('User not found'));
       }
@@ -27,11 +27,11 @@ const socketHandler = (io) => {
   });
 
   io.on('connection', (socket) => {
-    console.log(`User connected: ${socket.user?.name || socket.id}`);
-    
+    console.log(`User connected: ${socket.user?.fullName || socket.id}`);
+
     // Join user's personal room
     if (socket.user) {
-      socket.join(`user:${socket.user._id}`);
+      socket.join(`user:${socket.user.id}`);
     }
 
     // Join conversation room
@@ -56,21 +56,21 @@ const socketHandler = (io) => {
     // Handle typing indicator
     socket.on('typing:start', (data) => {
       socket.to(`conversation:${data.conversationId}`).emit('typing:update', {
-        userId: socket.user._id,
+        userId: socket.user.id,
         isTyping: true
       });
     });
 
     socket.on('typing:stop', (data) => {
       socket.to(`conversation:${data.conversationId}`).emit('typing:update', {
-        userId: socket.user._id,
+        userId: socket.user.id,
         isTyping: false
       });
     });
 
     // Handle disconnect
     socket.on('disconnect', () => {
-      console.log(`User disconnected: ${socket.user?.name || socket.id}`);
+      console.log(`User disconnected: ${socket.user?.fullName || socket.id}`);
     });
   });
 
