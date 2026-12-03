@@ -1,8 +1,8 @@
 const express = require('express');
 const router = express.Router();
+const crypto = require('crypto');
 const { protect } = require('../middleware/auth');
-const User = require('../models/User');
-const Payment = require('../models/Payment');
+const prisma = require('../config/prisma');
 const asyncHandler = require('../middleware/asyncHandler');
 const { SUBSCRIPTION_PLANS } = require('../config/subscriptionPlans');
 
@@ -16,6 +16,16 @@ const oneMonthFromNow = () => {
   return d;
 };
 
+const featureColumns = (features) => ({
+  featurePrioritySupport: features.prioritySupport,
+  featureEnhancedVisibility: features.enhancedVisibility,
+  featureAnalytics: features.analytics,
+  featureFeaturedBadge: features.featuredBadge,
+  featureTopVisibility: features.topVisibility,
+  featureStorefront: features.storefront,
+  featureTeamAccounts: features.teamAccounts
+});
+
 // @route   GET /api/v1/subscriptions/plans
 // Get all subscription plans
 router.get('/plans', asyncHandler(async (req, res) => {
@@ -28,45 +38,43 @@ router.get('/plans', asyncHandler(async (req, res) => {
 // @route   GET /api/v1/subscriptions/current
 // Get current user's subscription
 router.get('/current', protect, asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id);
-  
-  const currentPlan = user.subscription?.plan || 'free';
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+
+  const currentPlan = user.subscriptionPlan || 'free';
   const planDetails = SUBSCRIPTION_PLANS[currentPlan] || SUBSCRIPTION_PLANS.free;
 
   // If user's subscription data doesn't match plan details, sync it
   const needsSync =
-    user.subscription?.maxListings !== planDetails.maxListings ||
-    user.subscription?.listingDuration !== planDetails.listingDuration ||
-    user.subscription?.commissionRate !== planDetails.commissionRate;
+    user.subscriptionMaxListings !== planDetails.maxListings ||
+    user.subscriptionListingDurationHrs !== planDetails.listingDuration ||
+    Number(user.subscriptionCommissionRate) !== planDetails.commissionRate;
 
+  let current = user;
   if (needsSync) {
-    user.subscription = {
-      ...user.subscription,
-      plan: currentPlan,
-      maxListings: planDetails.maxListings,
-      listingDuration: planDetails.listingDuration,
-      commissionRate: planDetails.commissionRate,
-      features: planDetails.features
-    };
-    // findById here doesn't select +password (select:false, required:true),
-    // so a normal validated save() would throw "password is required" and
-    // 500 this read-only-looking endpoint. Only subscription fields are
-    // actually changing, so skip full-document validation.
-    await user.save({ validateBeforeSave: false });
+    current = await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        subscriptionPlan: currentPlan,
+        subscriptionMaxListings: planDetails.maxListings,
+        subscriptionListingDurationHrs: planDetails.listingDuration,
+        subscriptionCommissionRate: planDetails.commissionRate,
+        ...featureColumns(planDetails.features)
+      }
+    });
   }
 
   res.json({
     success: true,
     data: {
       plan: currentPlan,
-      status: user.subscription?.status || 'active',
-      startDate: user.subscription?.startDate,
-      endDate: user.subscription?.endDate,
-      autoRenew: user.subscription?.autoRenew || false,
+      status: current.subscriptionStatus || 'active',
+      startDate: current.subscriptionStartDate,
+      endDate: current.subscriptionEndDate,
+      autoRenew: current.subscriptionAutoRenew || false,
       maxListings: planDetails.maxListings,
       listingDuration: planDetails.listingDuration,
       commissionRate: planDetails.commissionRate,
-      featuredCredits: user.subscription?.featuredCredits || { total: planDetails.featuredCredits, used: 0 },
+      featuredCredits: { total: current.featuredCreditsTotal, used: current.featuredCreditsUsed },
       features: planDetails.features,
       planDetails
     }
@@ -76,34 +84,40 @@ router.get('/current', protect, asyncHandler(async (req, res) => {
 // @route   POST /api/v1/subscriptions/sync
 // Sync user subscription with plan details (admin or self)
 router.post('/sync', protect, asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id);
-  const currentPlan = user.subscription?.plan || 'free';
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+  const currentPlan = user.subscriptionPlan || 'free';
   const planDetails = SUBSCRIPTION_PLANS[currentPlan] || SUBSCRIPTION_PLANS.free;
-  
-  user.subscription = {
-    plan: currentPlan,
-    status: user.subscription?.status || 'active',
-    startDate: user.subscription?.startDate || new Date(),
-    endDate: user.subscription?.endDate,
-    autoRenew: user.subscription?.autoRenew || false,
-    maxListings: planDetails.maxListings,
-    listingDuration: planDetails.listingDuration,
-    commissionRate: planDetails.commissionRate,
-    featuredCredits: user.subscription?.featuredCredits || { total: planDetails.featuredCredits, used: 0, resetAt: oneMonthFromNow() },
-    features: planDetails.features
+
+  const data = {
+    subscriptionPlan: currentPlan,
+    subscriptionStatus: user.subscriptionStatus || 'active',
+    subscriptionStartDate: user.subscriptionStartDate || new Date(),
+    subscriptionMaxListings: planDetails.maxListings,
+    subscriptionListingDurationHrs: planDetails.listingDuration,
+    subscriptionCommissionRate: planDetails.commissionRate,
+    ...featureColumns(planDetails.features)
   };
 
-  await user.save({ validateBeforeSave: false });
+  // Only (re-)initialize featured credits the first time this user is
+  // synced — once set, resyncing shouldn't reset an owner's used/remaining
+  // credit count.
+  if (!user.featuredCreditsResetAt) {
+    data.featuredCreditsTotal = planDetails.featuredCredits;
+    data.featuredCreditsUsed = 0;
+    data.featuredCreditsResetAt = oneMonthFromNow();
+  }
+
+  const updated = await prisma.user.update({ where: { id: user.id }, data });
 
   res.json({
     success: true,
     message: 'Subscription synced successfully',
     data: {
-      plan: user.subscription.plan,
-      maxListings: user.subscription.maxListings,
-      listingDuration: user.subscription.listingDuration,
-      commissionRate: user.subscription.commissionRate,
-      features: user.subscription.features
+      plan: updated.subscriptionPlan,
+      maxListings: updated.subscriptionMaxListings,
+      listingDuration: updated.subscriptionListingDurationHrs,
+      commissionRate: updated.subscriptionCommissionRate,
+      features: planDetails.features
     }
   });
 }));
@@ -121,28 +135,25 @@ router.post('/subscribe', protect, asyncHandler(async (req, res) => {
   }
 
   const plan = SUBSCRIPTION_PLANS[planId];
-  const user = await User.findById(req.user._id);
 
   // For paid plans, verify payment
   if (plan.price > 0) {
     if (!paymentIntentId) {
-      return res.status(400).json({ 
-        success: false, 
-        message: 'Payment is required for this plan' 
+      return res.status(400).json({
+        success: false,
+        message: 'Payment is required for this plan'
       });
     }
 
     // Verify payment was successful
-    const payment = await Payment.findOne({ 
-      stripePaymentIntentId: paymentIntentId,
-      payer: req.user._id,
-      status: 'completed'
+    const payment = await prisma.payment.findFirst({
+      where: { stripePaymentIntentId: paymentIntentId, payerId: req.user.id, status: 'completed' }
     });
 
     if (!payment) {
-      return res.status(400).json({ 
-        success: false, 
-        message: 'Payment verification failed' 
+      return res.status(400).json({
+        success: false,
+        message: 'Payment verification failed'
       });
     }
   }
@@ -152,31 +163,33 @@ router.post('/subscribe', protect, asyncHandler(async (req, res) => {
   const endDate = new Date();
   endDate.setMonth(endDate.getMonth() + 1);
 
-  // Update user subscription
-  user.subscription = {
-    plan: planId,
-    status: 'active',
-    startDate,
-    endDate,
-    autoRenew: false,
-    maxListings: plan.maxListings,
-    listingDuration: plan.listingDuration,
-    commissionRate: plan.commissionRate,
-    featuredCredits: { total: plan.featuredCredits, used: 0, resetAt: endDate },
-    features: plan.features
-  };
-
-  await user.save();
+  const updated = await prisma.user.update({
+    where: { id: req.user.id },
+    data: {
+      subscriptionPlan: planId,
+      subscriptionStatus: 'active',
+      subscriptionStartDate: startDate,
+      subscriptionEndDate: endDate,
+      subscriptionAutoRenew: false,
+      subscriptionMaxListings: plan.maxListings,
+      subscriptionListingDurationHrs: plan.listingDuration,
+      subscriptionCommissionRate: plan.commissionRate,
+      featuredCreditsTotal: plan.featuredCredits,
+      featuredCreditsUsed: 0,
+      featuredCreditsResetAt: endDate,
+      ...featureColumns(plan.features)
+    }
+  });
 
   res.json({
     success: true,
     message: `Successfully subscribed to ${plan.name} plan`,
     data: {
-      plan: user.subscription.plan,
-      status: user.subscription.status,
-      startDate: user.subscription.startDate,
-      endDate: user.subscription.endDate,
-      features: user.subscription.features
+      plan: updated.subscriptionPlan,
+      status: updated.subscriptionStatus,
+      startDate: updated.subscriptionStartDate,
+      endDate: updated.subscriptionEndDate,
+      features: plan.features
     }
   });
 }));
@@ -184,26 +197,27 @@ router.post('/subscribe', protect, asyncHandler(async (req, res) => {
 // @route   POST /api/v1/subscriptions/cancel
 // Cancel subscription (reverts to free plan at end of period)
 router.post('/cancel', protect, asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id);
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
 
-  if (user.subscription.plan === 'free') {
-    return res.status(400).json({ 
-      success: false, 
-      message: 'You are already on the free plan' 
+  if (user.subscriptionPlan === 'free') {
+    return res.status(400).json({
+      success: false,
+      message: 'You are already on the free plan'
     });
   }
 
-  user.subscription.autoRenew = false;
-  user.subscription.status = 'cancelled';
-  await user.save();
+  const updated = await prisma.user.update({
+    where: { id: req.user.id },
+    data: { subscriptionAutoRenew: false, subscriptionStatus: 'cancelled' }
+  });
 
   res.json({
     success: true,
     message: 'Subscription cancelled. You will retain access until the end of your billing period.',
     data: {
-      plan: user.subscription.plan,
-      status: user.subscription.status,
-      endDate: user.subscription.endDate
+      plan: updated.subscriptionPlan,
+      status: updated.subscriptionStatus,
+      endDate: updated.subscriptionEndDate
     }
   });
 }));
@@ -229,7 +243,7 @@ router.post('/create-payment', protect, asyncHandler(async (req, res) => {
     amount: plan.price * 100, // Convert to paisa
     currency: 'pkr',
     metadata: {
-      userId: req.user._id.toString(),
+      userId: req.user.id,
       planId,
       type: 'subscription'
     },
@@ -237,17 +251,18 @@ router.post('/create-payment', protect, asyncHandler(async (req, res) => {
   });
 
   // Create payment record
-  const payment = await Payment.create({
-    payer: req.user._id,
-    method: 'stripe',
-    status: 'pending',
-    amount: {
-      subtotal: plan.price,
-      total: plan.price,
-      currency: 'PKR'
-    },
-    stripePaymentIntentId: paymentIntent.id,
-    description: `${plan.name} Plan Subscription`
+  const payment = await prisma.payment.create({
+    data: {
+      id: crypto.randomUUID(),
+      payerId: req.user.id,
+      method: 'stripe',
+      status: 'pending',
+      amountSubtotal: plan.price,
+      amountTotal: plan.price,
+      amountCurrency: 'PKR',
+      stripePaymentIntentId: paymentIntent.id,
+      description: `${plan.name} Plan Subscription`
+    }
   });
 
   res.json({
@@ -255,7 +270,7 @@ router.post('/create-payment', protect, asyncHandler(async (req, res) => {
     data: {
       clientSecret: paymentIntent.client_secret,
       paymentIntentId: paymentIntent.id,
-      paymentId: payment._id,
+      paymentId: payment.id,
       amount: plan.price
     }
   });
@@ -264,25 +279,23 @@ router.post('/create-payment', protect, asyncHandler(async (req, res) => {
 // @route   GET /api/v1/subscriptions/check-limits
 // Check if user can create more listings
 router.get('/check-limits', protect, asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id);
-  const Listing = require('../models/Listing');
-  
-  const activeListings = await Listing.countDocuments({ 
-    owner: req.user._id, 
-    status: 'active' 
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+
+  const activeListings = await prisma.listing.count({
+    where: { ownerId: req.user.id, status: 'active' }
   });
 
-  const maxListings = user.subscription.maxListings;
+  const maxListings = user.subscriptionMaxListings;
   const canCreateListing = maxListings === -1 || activeListings < maxListings;
 
   res.json({
     success: true,
     data: {
-      plan: user.subscription.plan,
+      plan: user.subscriptionPlan,
       activeListings,
       maxListings: maxListings === -1 ? 'Unlimited' : maxListings,
       canCreateListing,
-      listingDuration: user.subscription.listingDuration
+      listingDuration: user.subscriptionListingDurationHrs
     }
   });
 }));
