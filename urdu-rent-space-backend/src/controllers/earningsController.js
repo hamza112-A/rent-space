@@ -1,9 +1,7 @@
-const User = require('../models/User');
-const Payment = require('../models/Payment');
-const Payout = require('../models/Payout');
+const crypto = require('crypto');
+const prisma = require('../config/prisma');
 const asyncHandler = require('../middleware/asyncHandler');
 const ErrorResponse = require('../utils/errorResponse');
-const mongoose = require('mongoose');
 const config = require('../config/env');
 
 const stripe = require('stripe')(config.STRIPE_SECRET_KEY);
@@ -17,12 +15,20 @@ const stripe = require('stripe')(config.STRIPE_SECRET_KEY);
 // docs/redesign/08-earnings.md.
 const STRIPE_CONNECT_COUNTRY = config.STRIPE_CONNECT_COUNTRY;
 
+// Earnings = what the owner is actually owed: subtotal minus the platform's
+// tiered commission, not the gross amount the borrower paid (amountTotal,
+// which also includes the borrower's service fee). Summing (subtotal) and
+// (commission) separately and subtracting afterward is equivalent to
+// summing the per-row difference, since subtraction distributes over sum —
+// same identity used for the average below.
+const netEarnings = (sum) => Number(sum.amountSubtotal || 0) - Number(sum.amountCommission || 0);
+
 // @desc    Get earnings summary
 // @route   GET /api/v1/earnings/summary
 // @access  Private (Owner only)
 const getEarningsSummary = asyncHandler(async (req, res, next) => {
   const { period = 'month' } = req.query;
-  const userId = new mongoose.Types.ObjectId(req.user._id);
+  const userId = req.user.id;
 
   // Calculate date range based on period
   let startDate = new Date();
@@ -40,55 +46,6 @@ const getEarningsSummary = asyncHandler(async (req, res, next) => {
       startDate = new Date(0); // All time
   }
 
-  // Earnings = what the owner is actually owed: subtotal minus the platform's
-  // tiered commission, not the gross amount the borrower paid (amount.total,
-  // which also includes the borrower's service fee). See Payment.ownerEarnings.
-  const NET_EARNINGS_EXPR = { $subtract: ['$amount.subtotal', { $ifNull: ['$amount.commission', 0] }] };
-  const earningsData = await Payment.aggregate([
-    {
-      $match: {
-        payee: userId,
-        status: 'completed',
-        createdAt: { $gte: startDate }
-      }
-    },
-    {
-      $group: {
-        _id: null,
-        totalEarnings: { $sum: NET_EARNINGS_EXPR },
-        totalTransactions: { $sum: 1 },
-        avgTransactionAmount: { $avg: NET_EARNINGS_EXPR }
-      }
-    }
-  ]);
-
-  // Get pending payouts
-  const pendingPayouts = await Payment.aggregate([
-    {
-      $match: {
-        payee: userId,
-        status: 'completed',
-        'payout.status': { $in: ['pending', 'processing'] }
-      }
-    },
-    {
-      $group: {
-        _id: null,
-        pendingAmount: { $sum: '$payout.amount' }
-      }
-    }
-  ]);
-
-  const totalEarnings = earningsData[0]?.totalEarnings || 0;
-  const pendingPayout = pendingPayouts[0]?.pendingAmount || 0;
-
-  // Available balance is a current snapshot ("how much can I withdraw right
-  // now"), not scoped to the selected reporting period — computed the same
-  // way requestPayout validates it, so the UI and the payout endpoint never
-  // disagree on the number.
-  const availableBalance = await calculateAvailableBalance(req.user._id);
-
-  // Get this month's data for growth calculation
   const thisMonthStart = new Date();
   thisMonthStart.setDate(1);
   thisMonthStart.setHours(0, 0, 0, 0);
@@ -96,74 +53,58 @@ const getEarningsSummary = asyncHandler(async (req, res, next) => {
   const lastMonthStart = new Date(thisMonthStart);
   lastMonthStart.setMonth(lastMonthStart.getMonth() - 1);
 
-  const [thisMonthData, lastMonthData] = await Promise.all([
-    Payment.aggregate([
-      {
-        $match: {
-          payee: userId,
-          status: 'completed',
-          createdAt: { $gte: thisMonthStart }
-        }
-      },
-      {
-        $group: {
-          _id: null,
-          monthlyEarnings: { $sum: NET_EARNINGS_EXPR },
-          monthlyBookings: { $sum: 1 }
-        }
-      }
-    ]),
-    Payment.aggregate([
-      {
-        $match: {
-          payee: userId,
-          status: 'completed',
-          createdAt: { $gte: lastMonthStart, $lt: thisMonthStart }
-        }
-      },
-      {
-        $group: {
-          _id: null,
-          monthlyEarnings: { $sum: NET_EARNINGS_EXPR }
-        }
-      }
-    ])
+  const sixMonthsAgo = new Date(Date.now() - 6 * 30 * 24 * 60 * 60 * 1000);
+
+  const [periodAgg, pendingAgg, availableBalance, thisMonthAgg, lastMonthAgg, chartRows] = await Promise.all([
+    prisma.payment.aggregate({
+      where: { payeeId: userId, status: 'completed', createdAt: { gte: startDate } },
+      _sum: { amountSubtotal: true, amountCommission: true },
+      _count: true
+    }),
+    prisma.payment.aggregate({
+      where: { payeeId: userId, status: 'completed', payoutStatus: { in: ['pending', 'processing'] } },
+      _sum: { payoutAmount: true }
+    }),
+    calculateAvailableBalance(userId),
+    prisma.payment.aggregate({
+      where: { payeeId: userId, status: 'completed', createdAt: { gte: thisMonthStart } },
+      _sum: { amountSubtotal: true, amountCommission: true },
+      _count: true
+    }),
+    prisma.payment.aggregate({
+      where: { payeeId: userId, status: 'completed', createdAt: { gte: lastMonthStart, lt: thisMonthStart } },
+      _sum: { amountSubtotal: true, amountCommission: true }
+    }),
+    // Prisma has no query-builder support for GROUP BY date_trunc(...), so
+    // this one time-bucketed chart query stays raw SQL (see migration plan).
+    prisma.$queryRaw`
+      SELECT date_trunc('month', created_at) AS month,
+             SUM(amount_subtotal - amount_commission)::float8 AS amount
+      FROM payments
+      WHERE payee_id = ${userId}::uuid
+        AND status = 'completed'
+        AND created_at >= ${sixMonthsAgo}
+      GROUP BY month
+      ORDER BY month ASC
+    `
   ]);
 
-  const monthlyEarnings = thisMonthData[0]?.monthlyEarnings || 0;
-  const monthlyBookings = thisMonthData[0]?.monthlyBookings || 0;
-  const lastMonthEarnings = lastMonthData[0]?.monthlyEarnings || 0;
+  const totalEarnings = netEarnings(periodAgg._sum);
+  const totalTransactions = periodAgg._count;
+  const pendingPayout = Number(pendingAgg._sum.payoutAmount || 0);
+
+  const monthlyEarnings = netEarnings(thisMonthAgg._sum);
+  const monthlyBookings = thisMonthAgg._count;
+  const lastMonthEarnings = netEarnings(lastMonthAgg._sum);
   const growth = lastMonthEarnings > 0
     ? Math.round(((monthlyEarnings - lastMonthEarnings) / lastMonthEarnings) * 1000) / 10
     : (monthlyEarnings > 0 ? 100 : 0);
-
-  // Get chart data (last 6 months)
-  const chartData = await Payment.aggregate([
-    {
-      $match: {
-        payee: userId,
-        status: 'completed',
-        createdAt: { $gte: new Date(Date.now() - 6 * 30 * 24 * 60 * 60 * 1000) }
-      }
-    },
-    {
-      $group: {
-        _id: {
-          year: { $year: '$createdAt' },
-          month: { $month: '$createdAt' }
-        },
-        amount: { $sum: NET_EARNINGS_EXPR }
-      }
-    },
-    {
-      $sort: { '_id.year': 1, '_id.month': 1 }
-    }
-  ]);
 
   res.status(200).json({
     success: true,
     data: {
       totalEarnings,
+      totalTransactions,
       pendingPayout,
       availableBalance,
       currency: 'PKR',
@@ -172,9 +113,9 @@ const getEarningsSummary = asyncHandler(async (req, res, next) => {
         bookings: monthlyBookings,
         growth
       },
-      chart: chartData.map(item => ({
-        date: `${item._id.year}-${String(item._id.month).padStart(2, '0')}-01`,
-        amount: item.amount
+      chart: chartRows.map((row) => ({
+        date: row.month.toISOString().slice(0, 10),
+        amount: Number(row.amount)
       }))
     }
   });
@@ -183,37 +124,37 @@ const getEarningsSummary = asyncHandler(async (req, res, next) => {
 // @desc    Get earnings transactions
 // @route   GET /api/v1/earnings/transactions
 // @access  Private (Owner only)
-const getEarningsTransactions = asyncHandler(async (req, res, next) => {
-  const { page = 1, limit = 20, type = 'all' } = req.query;
-  const userId = new mongoose.Types.ObjectId(req.user._id);
+const getEarningsTransactions = asyncHandler(async (req, res) => {
+  const { page = 1, limit = 20 } = req.query;
+  // `type` is accepted for API compatibility but ignored: Payment has no
+  // `type` column, so the old Mongo version's `type` filter was already a
+  // no-op for anything other than the default 'all'.
 
-  let matchQuery = { payee: userId };
+  const where = { payeeId: req.user.id };
 
-  if (type !== 'all') {
-    matchQuery.type = type;
-  }
+  const [transactions, total] = await Promise.all([
+    prisma.payment.findMany({
+      where,
+      include: {
+        booking: { select: { id: true, startDate: true, endDate: true } },
+        listing: { select: { id: true, title: true, images: { orderBy: { order: 'asc' } } } },
+        payer: { select: { id: true, fullName: true } }
+      },
+      orderBy: { createdAt: 'desc' },
+      skip: (page - 1) * limit,
+      take: Number(limit)
+    }),
+    prisma.payment.count({ where })
+  ]);
 
-  const transactions = await Payment.find(matchQuery)
-    .populate('booking', 'startDate endDate')
-    .populate('listing', 'title images')
-    .populate('payer', 'fullName')
-    .sort({ createdAt: -1 })
-    .limit(limit * 1)
-    .skip((page - 1) * limit);
-
-  const total = await Payment.countDocuments(matchQuery);
-
-  // Transform transactions for frontend
-  const formattedTransactions = transactions.map(t => ({
-    _id: t._id,
+  const formattedTransactions = transactions.map((t) => ({
+    id: t.id,
     type: 'earning',
-    amount: (t.amount?.subtotal || 0) - (t.amount?.commission || 0),
+    amount: Number(t.amountSubtotal) - Number(t.amountCommission),
     status: t.status,
-    payoutStatus: t.payout?.status || 'pending',
+    payoutStatus: t.payoutStatus,
     createdAt: t.createdAt,
-    bookingId: {
-      listing: t.listing
-    }
+    bookingId: { listing: t.listing }
   }));
 
   res.status(200).json({
@@ -221,8 +162,8 @@ const getEarningsTransactions = asyncHandler(async (req, res, next) => {
     data: {
       transactions: formattedTransactions,
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page: Number(page),
+        limit: Number(limit),
         total,
         totalPages: Math.ceil(total / limit)
       }
@@ -251,47 +192,55 @@ const requestPayout = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('No available balance to pay out', 400));
   }
 
-  const user = await User.findById(userId);
   const amount = Math.round(availableBalance * 100) / 100;
 
   if (method === 'stripe') {
-    if (!user.stripeConnect?.accountId || !user.stripeConnect?.payoutsEnabled) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { stripeConnectAccountId: true, stripeConnectPayoutsEnabled: true }
+    });
+
+    if (!user.stripeConnectAccountId || !user.stripeConnectPayoutsEnabled) {
       return next(new ErrorResponse('Complete Stripe onboarding before requesting a Stripe payout', 400));
     }
 
-    const payout = await Payout.create({
-      user: userId,
-      amount,
-      currency: 'PKR',
-      method: 'stripe',
-      status: 'processing',
-      destination: { accountId: user.stripeConnect.accountId }
+    let payout = await prisma.payout.create({
+      data: {
+        id: crypto.randomUUID(),
+        userId,
+        amount,
+        currency: 'PKR',
+        method: 'stripe',
+        status: 'processing',
+        destination: { accountId: user.stripeConnectAccountId }
+      }
     });
 
     try {
       const transfer = await stripe.transfers.create({
         amount: Math.round(amount * 100),
         currency: 'pkr',
-        destination: user.stripeConnect.accountId,
-        description: `MyRental payout ${payout._id}`,
-        metadata: { payoutId: payout._id.toString(), userId: userId.toString() }
+        destination: user.stripeConnectAccountId,
+        description: `MyRental payout ${payout.id}`,
+        metadata: { payoutId: payout.id, userId }
       });
 
-      payout.stripeTransferId = transfer.id;
-      payout.status = 'paid';
-      payout.processedAt = new Date();
-      await payout.save();
+      payout = await prisma.payout.update({
+        where: { id: payout.id },
+        data: { stripeTransferId: transfer.id, status: 'paid', processedAt: new Date() }
+      });
 
-      await attachPayoutToPayments(userId, payout._id, 'completed', 'stripe');
+      await attachPayoutToPayments(userId, payout.id, 'completed', 'stripe');
 
       return res.status(200).json({
         success: true,
-        data: { payoutId: payout._id, amount, status: payout.status }
+        data: { payoutId: payout.id, amount, status: payout.status }
       });
     } catch (err) {
-      payout.status = 'failed';
-      payout.failureReason = err.message;
-      await payout.save();
+      await prisma.payout.update({
+        where: { id: payout.id },
+        data: { status: 'failed', failureReason: err.message }
+      });
       return next(new ErrorResponse(`Stripe payout failed: ${err.message}`, 502));
     }
   }
@@ -299,26 +248,35 @@ const requestPayout = asyncHandler(async (req, res, next) => {
   // Manual rails: no gateway integration exists for these yet, so the payout
   // is recorded as pending until an admin actually sends the money outside
   // the platform and marks it paid.
-  const payoutMethodOnFile = (user.payoutMethods || []).find(m => m.type === method);
+  const payoutMethodOnFile = await prisma.userPayoutMethod.findFirst({ where: { userId, type: method } });
   if (!payoutMethodOnFile) {
     return next(new ErrorResponse(`Add a ${method.replace('_', ' ')} payout method before requesting a payout`, 400));
   }
 
-  const payout = await Payout.create({
-    user: userId,
-    amount,
-    currency: 'PKR',
-    method,
-    status: 'pending',
-    destination: payoutMethodOnFile.details
+  const payout = await prisma.payout.create({
+    data: {
+      id: crypto.randomUUID(),
+      userId,
+      amount,
+      currency: 'PKR',
+      method,
+      status: 'pending',
+      destination: {
+        mobileNumber: payoutMethodOnFile.mobileNumber,
+        accountTitle: payoutMethodOnFile.accountTitle,
+        bankName: payoutMethodOnFile.bankName,
+        accountNumber: payoutMethodOnFile.accountNumberMasked,
+        branchCode: payoutMethodOnFile.branchCode
+      }
+    }
   });
 
-  await attachPayoutToPayments(userId, payout._id, 'processing', method);
+  await attachPayoutToPayments(userId, payout.id, 'processing', method);
 
   res.status(200).json({
     success: true,
     data: {
-      payoutId: payout._id,
+      payoutId: payout.id,
       amount,
       status: 'pending',
       note: 'This payout method is processed manually by our team, typically within 1-3 business days.'
@@ -326,16 +284,30 @@ const requestPayout = asyncHandler(async (req, res, next) => {
   });
 });
 
+const serializePayoutMethod = (m) => ({
+  id: m.id,
+  type: m.type,
+  details: {
+    mobileNumber: m.mobileNumber,
+    accountTitle: m.accountTitle,
+    bankName: m.bankName,
+    accountNumber: m.accountNumberMasked,
+    branchCode: m.branchCode
+  },
+  isDefault: m.isDefault,
+  createdAt: m.createdAt
+});
+
 // @desc    Get payout methods (bank/jazzcash/easypaisa on file)
 // @route   GET /api/v1/earnings/payout-methods
 // @access  Private (Owner only)
-const getPayoutMethods = asyncHandler(async (req, res, next) => {
-  const user = await User.findById(req.user.id).select('payoutMethods');
-
-  res.status(200).json({
-    success: true,
-    data: user.payoutMethods || []
+const getPayoutMethods = asyncHandler(async (req, res) => {
+  const methods = await prisma.userPayoutMethod.findMany({
+    where: { userId: req.user.id },
+    orderBy: { createdAt: 'asc' }
   });
+
+  res.status(200).json({ success: true, data: methods.map(serializePayoutMethod) });
 });
 
 // @desc    Add payout method
@@ -352,62 +324,52 @@ const addPayoutMethod = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Payout method details are required', 400));
   }
 
-  const user = await User.findById(req.user.id);
+  const existingCount = await prisma.userPayoutMethod.count({ where: { userId: req.user.id } });
 
-  if (!user.payoutMethods) {
-    user.payoutMethods = [];
+  if (isDefault && existingCount > 0) {
+    await prisma.userPayoutMethod.updateMany({ where: { userId: req.user.id }, data: { isDefault: false } });
   }
 
-  if (isDefault) {
-    user.payoutMethods.forEach(method => {
-      method.isDefault = false;
-    });
-  }
-
-  user.payoutMethods.push({
-    type,
-    details: {
+  const method = await prisma.userPayoutMethod.create({
+    data: {
+      id: crypto.randomUUID(),
+      userId: req.user.id,
+      type,
       mobileNumber: details.mobileNumber,
       accountTitle: details.accountTitle,
       bankName: details.bankName,
-      accountNumber: details.accountNumber,
-      branchCode: details.branchCode
-    },
-    isDefault: isDefault || user.payoutMethods.length === 0,
-    createdAt: new Date()
+      accountNumberMasked: details.accountNumber,
+      branchCode: details.branchCode,
+      isDefault: Boolean(isDefault) || existingCount === 0
+    }
   });
 
-  await user.save();
-
-  res.status(201).json({
-    success: true,
-    data: user.payoutMethods[user.payoutMethods.length - 1]
-  });
+  res.status(201).json({ success: true, data: serializePayoutMethod(method) });
 });
 
 // @desc    Delete a payout method
 // @route   DELETE /api/v1/earnings/payout-methods/:id
 // @access  Private (Owner only)
 const deletePayoutMethod = asyncHandler(async (req, res, next) => {
-  const user = await User.findById(req.user.id);
+  const method = await prisma.userPayoutMethod.findFirst({
+    where: { id: req.params.id, userId: req.user.id }
+  });
 
-  if (!user.payoutMethods || user.payoutMethods.length === 0) {
+  if (!method) {
     return next(new ErrorResponse('Payout method not found', 404));
   }
 
-  const index = user.payoutMethods.findIndex(m => m._id.toString() === req.params.id);
-  if (index === -1) {
-    return next(new ErrorResponse('Payout method not found', 404));
+  await prisma.userPayoutMethod.delete({ where: { id: method.id } });
+
+  if (method.isDefault) {
+    const promoted = await prisma.userPayoutMethod.findFirst({
+      where: { userId: req.user.id },
+      orderBy: { createdAt: 'asc' }
+    });
+    if (promoted) {
+      await prisma.userPayoutMethod.update({ where: { id: promoted.id }, data: { isDefault: true } });
+    }
   }
-
-  const wasDefault = user.payoutMethods[index].isDefault;
-  user.payoutMethods.splice(index, 1);
-
-  if (wasDefault && user.payoutMethods.length > 0) {
-    user.payoutMethods[0].isDefault = true;
-  }
-
-  await user.save();
 
   res.status(200).json({ success: true, message: 'Payout method removed' });
 });
@@ -415,15 +377,18 @@ const deletePayoutMethod = asyncHandler(async (req, res, next) => {
 // @desc    Get Stripe Connect onboarding status
 // @route   GET /api/v1/earnings/connect/status
 // @access  Private (Owner only)
-const getConnectStatus = asyncHandler(async (req, res, next) => {
-  const user = await User.findById(req.user.id).select('stripeConnect');
+const getConnectStatus = asyncHandler(async (req, res) => {
+  const user = await prisma.user.findUnique({
+    where: { id: req.user.id },
+    select: { stripeConnectAccountId: true, stripeConnectPayoutsEnabled: true, stripeConnectDetailsSubmitted: true }
+  });
 
   res.status(200).json({
     success: true,
     data: {
-      connected: !!user.stripeConnect?.accountId,
-      payoutsEnabled: !!user.stripeConnect?.payoutsEnabled,
-      detailsSubmitted: !!user.stripeConnect?.detailsSubmitted
+      connected: !!user.stripeConnectAccountId,
+      payoutsEnabled: !!user.stripeConnectPayoutsEnabled,
+      detailsSubmitted: !!user.stripeConnectDetailsSubmitted
     }
   });
 });
@@ -431,11 +396,14 @@ const getConnectStatus = asyncHandler(async (req, res, next) => {
 // @desc    Start (or resume) Stripe Connect Express onboarding
 // @route   POST /api/v1/earnings/connect/onboard
 // @access  Private (Owner only)
-const createConnectOnboardingLink = asyncHandler(async (req, res, next) => {
-  const user = await User.findById(req.user.id);
+const createConnectOnboardingLink = asyncHandler(async (req, res) => {
+  const user = await prisma.user.findUnique({
+    where: { id: req.user.id },
+    select: { id: true, email: true, stripeConnectAccountId: true }
+  });
   const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
 
-  let accountId = user.stripeConnect?.accountId;
+  let accountId = user.stripeConnectAccountId;
 
   if (!accountId) {
     const account = await stripe.accounts.create({
@@ -446,14 +414,14 @@ const createConnectOnboardingLink = asyncHandler(async (req, res, next) => {
         transfers: { requested: true }
       },
       business_type: 'individual',
-      metadata: { userId: user._id.toString() }
+      metadata: { userId: user.id }
     });
 
     accountId = account.id;
-    user.stripeConnect.accountId = accountId;
-    user.stripeConnect.country = STRIPE_CONNECT_COUNTRY;
-    user.stripeConnect.updatedAt = new Date();
-    await user.save();
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { stripeConnectAccountId: accountId, stripeConnectCountry: STRIPE_CONNECT_COUNTRY, stripeConnectUpdatedAt: new Date() }
+    });
   }
 
   const accountLink = await stripe.accountLinks.create({
@@ -473,18 +441,37 @@ const createConnectOnboardingLink = asyncHandler(async (req, res, next) => {
 // after onboarding return and can also be wired to an `account.updated`
 // webhook later for real-time sync.
 const syncConnectStatus = async (userId) => {
-  const user = await User.findById(userId);
-  if (!user?.stripeConnect?.accountId) return null;
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { stripeConnectAccountId: true } });
+  if (!user?.stripeConnectAccountId) return null;
 
-  const account = await stripe.accounts.retrieve(user.stripeConnect.accountId);
+  const account = await stripe.accounts.retrieve(user.stripeConnectAccountId);
 
-  user.stripeConnect.detailsSubmitted = !!account.details_submitted;
-  user.stripeConnect.payoutsEnabled = !!account.payouts_enabled;
-  user.stripeConnect.chargesEnabled = !!account.charges_enabled;
-  user.stripeConnect.updatedAt = new Date();
-  await user.save();
+  const updated = await prisma.user.update({
+    where: { id: userId },
+    data: {
+      stripeConnectDetailsSubmitted: !!account.details_submitted,
+      stripeConnectPayoutsEnabled: !!account.payouts_enabled,
+      stripeConnectChargesEnabled: !!account.charges_enabled,
+      stripeConnectUpdatedAt: new Date()
+    },
+    select: {
+      stripeConnectAccountId: true,
+      stripeConnectCountry: true,
+      stripeConnectDetailsSubmitted: true,
+      stripeConnectPayoutsEnabled: true,
+      stripeConnectChargesEnabled: true,
+      stripeConnectUpdatedAt: true
+    }
+  });
 
-  return user.stripeConnect;
+  return {
+    accountId: updated.stripeConnectAccountId,
+    country: updated.stripeConnectCountry,
+    detailsSubmitted: updated.stripeConnectDetailsSubmitted,
+    payoutsEnabled: updated.stripeConnectPayoutsEnabled,
+    chargesEnabled: updated.stripeConnectChargesEnabled,
+    updatedAt: updated.stripeConnectUpdatedAt
+  };
 };
 
 // @desc    Re-sync Stripe Connect account status (called after onboarding return)
@@ -500,68 +487,38 @@ const refreshConnectStatus = asyncHandler(async (req, res, next) => {
   res.status(200).json({ success: true, data: status });
 });
 
-// Mark completed Payments (payee=user, payout.status: pending) as belonging
+// Mark completed Payments (payee=user, payoutStatus: pending) as belonging
 // to this payout, and move them to the given status. Since requestPayout
 // always pays out the full available balance, this exactly covers every
 // pending-payout payment for the user.
 const attachPayoutToPayments = async (userId, payoutId, status, method) => {
-  const payments = await Payment.find({
-    payee: userId,
-    status: 'completed',
-    'payout.status': 'pending'
-  });
-
-  for (const payment of payments) {
-    payment.payout.status = status;
-    payment.payout.method = method;
-    payment.payout.payoutId = payoutId.toString();
-    if (status === 'completed') {
-      payment.payout.processedAt = new Date();
+  return prisma.payment.updateMany({
+    where: { payeeId: userId, status: 'completed', payoutStatus: 'pending' },
+    data: {
+      payoutStatus: status,
+      payoutMethod: method,
+      payoutId,
+      ...(status === 'completed' ? { payoutProcessedAt: new Date() } : {})
     }
-    await payment.save();
-  }
-
-  return payments;
+  });
 };
 
 // Helper function to calculate available balance: net earnings from
 // completed bookings, minus anything already pending/processing/paid out.
 const calculateAvailableBalance = async (userId) => {
-  const userObjectId = new mongoose.Types.ObjectId(userId);
-
-  const totalEarnings = await Payment.aggregate([
-    {
-      $match: {
-        payee: userObjectId,
-        status: 'completed'
-      }
-    },
-    {
-      $group: {
-        _id: null,
-        total: { $sum: { $subtract: ['$amount.subtotal', { $ifNull: ['$amount.commission', 0] }] } }
-      }
-    }
+  const [totals, accounted] = await Promise.all([
+    prisma.payment.aggregate({
+      where: { payeeId: userId, status: 'completed' },
+      _sum: { amountSubtotal: true, amountCommission: true }
+    }),
+    prisma.payment.aggregate({
+      where: { payeeId: userId, status: 'completed', payoutStatus: { in: ['processing', 'completed'] } },
+      _sum: { payoutAmount: true }
+    })
   ]);
 
-  const alreadyAccountedFor = await Payment.aggregate([
-    {
-      $match: {
-        payee: userObjectId,
-        status: 'completed',
-        'payout.status': { $in: ['processing', 'completed'] }
-      }
-    },
-    {
-      $group: {
-        _id: null,
-        total: { $sum: '$payout.amount' }
-      }
-    }
-  ]);
-
-  const earnings = totalEarnings[0]?.total || 0;
-  const accountedFor = alreadyAccountedFor[0]?.total || 0;
+  const earnings = netEarnings(totals._sum);
+  const accountedFor = Number(accounted._sum.payoutAmount || 0);
 
   return earnings - accountedFor;
 };
