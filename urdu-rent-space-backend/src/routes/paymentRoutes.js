@@ -1,10 +1,16 @@
 const express = require('express');
 const router = express.Router();
+const crypto = require('crypto');
 const { protect } = require('../middleware/auth');
-const Payment = require('../models/Payment');
-const Booking = require('../models/Booking');
-const User = require('../models/User');
 const asyncHandler = require('../middleware/asyncHandler');
+const prisma = require('../config/prisma');
+const {
+  ownerEarnings,
+  PAYMENT_LIST_INCLUDE,
+  PAYMENT_DETAIL_INCLUDE,
+  serializePayment,
+  serializePaymentMethod
+} = require('../services/paymentService');
 
 // Initialize Stripe
 const config = require('../config/env');
@@ -12,21 +18,22 @@ const stripe = require('stripe')(config.STRIPE_SECRET_KEY);
 
 // @route   GET /api/v1/payments
 router.get('/', protect, asyncHandler(async (req, res) => {
-  const payments = await Payment.find({
-    $or: [{ payer: req.user._id }, { payee: req.user._id }]
-  })
-    .populate('booking', 'startDate endDate')
-    .populate('listing', 'title')
-    .sort({ createdAt: -1 });
+  const payments = await prisma.payment.findMany({
+    where: { OR: [{ payerId: req.user.id }, { payeeId: req.user.id }] },
+    include: PAYMENT_LIST_INCLUDE,
+    orderBy: { createdAt: 'desc' }
+  });
 
-  res.json({ success: true, data: payments });
+  res.json({ success: true, data: payments.map(serializePayment) });
 }));
 
 // @route   GET /api/v1/payments/methods
 router.get('/methods', protect, asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id);
-  const paymentMethods = user.paymentMethods || [];
-  res.json({ success: true, data: paymentMethods });
+  const methods = await prisma.userPaymentMethod.findMany({
+    where: { userId: req.user.id },
+    orderBy: { createdAt: 'asc' }
+  });
+  res.json({ success: true, data: methods.map(serializePaymentMethod) });
 }));
 
 // @route   POST /api/v1/payments/methods
@@ -42,13 +49,10 @@ router.post('/methods', protect, asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, message: 'Type and details are required' });
   }
 
-  const user = await User.findById(req.user._id);
-
-  if (!user.paymentMethods) {
-    user.paymentMethods = [];
-  }
-
-  const sanitizedDetails = {
+  const data = {
+    id: crypto.randomUUID(),
+    userId: req.user.id,
+    type,
     mobileNumber: details.mobileNumber,
     accountTitle: details.accountTitle,
     cardName: details.cardName,
@@ -63,72 +67,63 @@ router.post('/methods', protect, asyncHandler(async (req, res) => {
     if (!/^\d{4}$/.test(details.last4 || '')) {
       return res.status(400).json({ success: false, message: 'Card last 4 digits are required' });
     }
-    sanitizedDetails.cardNumber = `****${details.last4}`;
+    data.cardNumberMasked = `****${details.last4}`;
   } else if (type === 'bank') {
     if (!/^\d{4}$/.test(details.last4 || '')) {
       return res.status(400).json({ success: false, message: 'Account last 4 digits are required' });
     }
-    sanitizedDetails.accountNumber = `****${details.last4}`;
+    data.accountNumberMasked = `****${details.last4}`;
   }
 
-  const newMethod = {
-    _id: require('mongoose').Types.ObjectId(),
-    type,
-    details: sanitizedDetails,
-    isDefault: user.paymentMethods.length === 0,
-    createdAt: new Date()
-  };
+  const existingCount = await prisma.userPaymentMethod.count({ where: { userId: req.user.id } });
+  data.isDefault = existingCount === 0;
 
-  user.paymentMethods.push(newMethod);
-  await user.save();
+  const method = await prisma.userPaymentMethod.create({ data });
 
-  res.status(201).json({ success: true, data: newMethod });
+  res.status(201).json({ success: true, data: serializePaymentMethod(method) });
 }));
 
 // @route   DELETE /api/v1/payments/methods/:id
 router.delete('/methods/:id', protect, asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id);
-  
-  if (!user.paymentMethods) {
+  const method = await prisma.userPaymentMethod.findFirst({
+    where: { id: req.params.id, userId: req.user.id }
+  });
+
+  if (!method) {
     return res.status(404).json({ success: false, message: 'Payment method not found' });
   }
 
-  const methodIndex = user.paymentMethods.findIndex(m => m._id.toString() === req.params.id);
-  
-  if (methodIndex === -1) {
-    return res.status(404).json({ success: false, message: 'Payment method not found' });
+  await prisma.userPaymentMethod.delete({ where: { id: method.id } });
+
+  if (method.isDefault) {
+    const next = await prisma.userPaymentMethod.findFirst({
+      where: { userId: req.user.id },
+      orderBy: { createdAt: 'asc' }
+    });
+    if (next) {
+      await prisma.userPaymentMethod.update({ where: { id: next.id }, data: { isDefault: true } });
+    }
   }
 
-  const wasDefault = user.paymentMethods[methodIndex].isDefault;
-  user.paymentMethods.splice(methodIndex, 1);
-
-  if (wasDefault && user.paymentMethods.length > 0) {
-    user.paymentMethods[0].isDefault = true;
-  }
-
-  await user.save();
   res.json({ success: true, message: 'Payment method removed' });
 }));
 
 // @route   PUT /api/v1/payments/methods/:id/default
 router.put('/methods/:id/default', protect, asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id);
-  
-  if (!user.paymentMethods) {
-    return res.status(404).json({ success: false, message: 'Payment method not found' });
-  }
+  const method = await prisma.userPaymentMethod.findFirst({
+    where: { id: req.params.id, userId: req.user.id }
+  });
 
-  user.paymentMethods.forEach(m => m.isDefault = false);
-
-  const method = user.paymentMethods.find(m => m._id.toString() === req.params.id);
   if (!method) {
     return res.status(404).json({ success: false, message: 'Payment method not found' });
   }
 
-  method.isDefault = true;
-  await user.save();
+  const [, updated] = await prisma.$transaction([
+    prisma.userPaymentMethod.updateMany({ where: { userId: req.user.id }, data: { isDefault: false } }),
+    prisma.userPaymentMethod.update({ where: { id: method.id }, data: { isDefault: true } })
+  ]);
 
-  res.json({ success: true, data: method });
+  res.json({ success: true, data: serializePaymentMethod(updated) });
 }));
 
 // @route   POST /api/v1/payments/create-intent
@@ -140,27 +135,30 @@ router.post('/create-intent', protect, asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, message: 'Booking ID is required' });
   }
 
-  const booking = await Booking.findById(bookingId).populate('listing', 'title owner');
+  const booking = await prisma.booking.findUnique({
+    where: { id: bookingId },
+    include: { listing: { select: { id: true, title: true, ownerId: true } } }
+  });
   if (!booking) {
     return res.status(404).json({ success: false, message: 'Booking not found' });
   }
 
   // Only the renter on this booking may pay for it
-  if (booking.renter.toString() !== req.user._id.toString()) {
+  if (booking.renterId !== req.user.id) {
     return res.status(403).json({ success: false, message: 'Not authorized to pay for this booking' });
   }
 
   // The amount to charge always comes from the booking's own stored pricing,
   // never from the client, so it can't be tampered with.
-  const amount = booking.pricing?.totalAmount;
+  const amount = booking.pricingTotalAmount != null ? Number(booking.pricingTotalAmount) : 0;
   if (!amount || amount <= 0) {
     return res.status(400).json({ success: false, message: 'Booking has no valid amount to charge' });
   }
 
-  const chargeCurrency = (booking.pricing?.currency || currency).toLowerCase();
+  const chargeCurrency = (booking.pricingCurrency || currency).toLowerCase();
 
   // Get the owner from the booking or from the listing
-  const listingOwner = booking.owner || booking.listing?.owner;
+  const listingOwnerId = booking.ownerId || booking.listing?.ownerId;
 
   // Create Stripe Payment Intent
   const paymentIntent = await stripe.paymentIntents.create({
@@ -168,28 +166,29 @@ router.post('/create-intent', protect, asyncHandler(async (req, res) => {
     currency: chargeCurrency,
     metadata: {
       bookingId,
-      userId: req.user._id.toString(),
+      userId: req.user.id,
       userEmail: req.user.email
     },
     description: `Booking for ${booking.listing?.title}`
   });
 
   // Create payment record in database
-  const payment = await Payment.create({
-    booking: bookingId,
-    payer: req.user._id,
-    payee: listingOwner || null,
-    listing: booking.listing?._id || null,
-    method: 'stripe',
-    status: 'pending',
-    amount: {
-      subtotal: booking.pricing?.subtotal ?? amount,
-      serviceFee: booking.pricing?.serviceFee ?? 0,
-      commission: booking.pricing?.commission ?? 0,
-      total: amount,
-      currency: chargeCurrency.toUpperCase()
-    },
-    stripePaymentIntentId: paymentIntent.id
+  const payment = await prisma.payment.create({
+    data: {
+      id: crypto.randomUUID(),
+      bookingId,
+      payerId: req.user.id,
+      payeeId: listingOwnerId || null,
+      listingId: booking.listingId || null,
+      method: 'stripe',
+      status: 'pending',
+      amountSubtotal: booking.pricingSubtotal,
+      amountServiceFee: booking.pricingServiceFee,
+      amountCommission: booking.pricingCommission,
+      amountTotal: amount,
+      amountCurrency: chargeCurrency.toUpperCase(),
+      stripePaymentIntentId: paymentIntent.id
+    }
   });
 
   res.json({
@@ -197,7 +196,7 @@ router.post('/create-intent', protect, asyncHandler(async (req, res) => {
     data: {
       clientSecret: paymentIntent.client_secret,
       paymentIntentId: paymentIntent.id,
-      paymentId: payment._id
+      paymentId: payment.id
     }
   });
 }));
@@ -215,54 +214,47 @@ router.post('/confirm', protect, asyncHandler(async (req, res) => {
   const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId);
 
   // Find payment record
-  const payment = await Payment.findOne({ stripePaymentIntentId: paymentIntentId });
-  
+  const payment = await prisma.payment.findUnique({ where: { stripePaymentIntentId: paymentIntentId } });
+
   if (!payment) {
     return res.status(404).json({ success: false, message: 'Payment record not found' });
   }
 
   // Update payment status based on Stripe status
   if (paymentIntent.status === 'succeeded') {
-    payment.status = 'completed';
-    payment.completedAt = new Date();
-    payment.transactionId = paymentIntent.id;
-    
-    // Set payout info for owner earnings. The owner is owed the subtotal
-    // minus the platform's tiered commission — amount.total also includes
-    // the borrower's service fee, which the owner never sees. See
-    // Payment.ownerEarnings.
-    payment.payout = {
-      amount: payment.ownerEarnings,
-      status: 'pending'
-    };
+    const updated = await prisma.$transaction(async (tx) => {
+      const payoutAmount = ownerEarnings(payment);
 
-    await payment.save();
-
-    // Update booking status if linked
-    if (payment.booking) {
-      const booking = await Booking.findByIdAndUpdate(payment.booking, {
-        paymentStatus: 'paid',
-        status: 'completed', // Mark as completed so users can leave reviews
-        completedAt: new Date()
-      }, { new: true });
-      
-      // Ensure payee is set (owner of the listing)
-      if (booking && !payment.payee) {
-        payment.payee = booking.owner;
-        await payment.save();
+      let booking = null;
+      if (payment.bookingId) {
+        booking = await tx.booking.update({
+          where: { id: payment.bookingId },
+          data: { paymentStatus: 'paid', status: 'completed', completedAt: new Date() }
+        });
       }
-    }
+
+      return tx.payment.update({
+        where: { id: payment.id },
+        data: {
+          status: 'completed',
+          completedAt: new Date(),
+          transactionId: paymentIntent.id,
+          payoutAmount,
+          payoutStatus: 'pending',
+          // Ensure payee is set (owner of the listing) if it wasn't already
+          ...(booking && !payment.payeeId ? { payeeId: booking.ownerId } : {})
+        }
+      });
+    });
 
     return res.json({
       success: true,
       status: 'succeeded',
       message: 'Payment successful',
-      data: payment
+      data: serializePayment(updated)
     });
-  } else if (paymentIntent.status === 'requires_payment_method' || 
-             paymentIntent.status === 'canceled') {
-    payment.status = 'failed';
-    await payment.save();
+  } else if (paymentIntent.status === 'requires_payment_method' || paymentIntent.status === 'canceled') {
+    await prisma.payment.update({ where: { id: payment.id }, data: { status: 'failed' } });
 
     return res.json({
       success: false,
@@ -283,14 +275,14 @@ router.post('/confirm', protect, asyncHandler(async (req, res) => {
 router.get('/status/:paymentIntentId', protect, asyncHandler(async (req, res) => {
   const { paymentIntentId } = req.params;
 
-  const payment = await Payment.findOne({ stripePaymentIntentId: paymentIntentId });
+  const payment = await prisma.payment.findUnique({ where: { stripePaymentIntentId: paymentIntentId } });
 
   if (!payment) {
     return res.status(404).json({ success: false, message: 'Payment not found' });
   }
 
-  const isPayer = payment.payer?.toString() === req.user._id.toString();
-  const isPayee = payment.payee?.toString() === req.user._id.toString();
+  const isPayer = payment.payerId === req.user.id;
+  const isPayee = payment.payeeId === req.user.id;
   if (!isPayer && !isPayee && !req.user.isAdmin) {
     return res.status(403).json({ success: false, message: 'Not authorized to view this payment' });
   }
@@ -301,33 +293,32 @@ router.get('/status/:paymentIntentId', protect, asyncHandler(async (req, res) =>
     success: true,
     data: {
       stripeStatus: paymentIntent.status,
-      paymentRecord: payment
+      paymentRecord: serializePayment(payment)
     }
   });
 }));
 
 // @route   GET /api/v1/payments/:id
 router.get('/:id', protect, asyncHandler(async (req, res) => {
-  const payment = await Payment.findById(req.params.id)
-    .populate('booking')
-    .populate('listing', 'title images')
-    .populate('payer', 'fullName email')
-    .populate('payee', 'fullName email');
+  const payment = await prisma.payment.findUnique({
+    where: { id: req.params.id },
+    include: PAYMENT_DETAIL_INCLUDE
+  });
 
   if (!payment) {
     return res.status(404).json({ success: false, message: 'Payment not found' });
   }
 
-  const isPayer = payment.payer?._id?.toString() === req.user._id.toString();
-  const isPayee = payment.payee?._id?.toString() === req.user._id.toString();
+  const isPayer = payment.payerId === req.user.id;
+  const isPayee = payment.payeeId === req.user.id;
   if (!isPayer && !isPayee && !req.user.isAdmin) {
     return res.status(403).json({ success: false, message: 'Not authorized to view this payment' });
   }
 
-  res.json({ success: true, data: payment });
+  res.json({ success: true, data: serializePayment(payment) });
 }));
 
-// Note: the Stripe webhook handler lives in server.js, registered before the
+// Note: the Stripe webhook handler lives in app.js, registered before the
 // global express.json() middleware — Stripe signature verification requires
 // the raw request body, which wouldn't be available if the route were mounted
 // here (json() would already have parsed and consumed it by the time a request

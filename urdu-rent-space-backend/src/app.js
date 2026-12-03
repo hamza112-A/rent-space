@@ -23,7 +23,7 @@ const config = require('./config/env');
 // Import configurations
 const { errorHandler, notFound } = require('./middleware/errorMiddleware');
 const socketHandler = require('./sockets/socketHandler');
-const Payment = require('./models/Payment');
+const { ownerEarnings } = require('./services/paymentService');
 const stripe = require('stripe')(config.STRIPE_SECRET_KEY);
 const { isShuttingDown } = require('./utils/shutdown');
 const { version: packageVersion } = require('../package.json');
@@ -102,30 +102,33 @@ app.post(`${API_PREFIX}/payments/webhook`, express.raw({ type: 'application/json
   switch (event.type) {
     case 'payment_intent.succeeded': {
       const paymentIntent = event.data.object;
-      const payment = await Payment.findOne({ stripePaymentIntentId: paymentIntent.id });
+      const payment = await prisma.payment.findUnique({ where: { stripePaymentIntentId: paymentIntent.id } });
       if (payment && payment.status !== 'completed') {
-        payment.status = 'completed';
-        payment.completedAt = new Date();
-        payment.transactionId = paymentIntent.id;
+        const data = {
+          status: 'completed',
+          completedAt: new Date(),
+          transactionId: paymentIntent.id
+        };
         // The owner is owed the subtotal minus the platform's tiered
         // commission, not amount.total (which also includes the borrower's
-        // service fee) — see Payment.ownerEarnings. The /payments/confirm
-        // route usually sets this first when the client is present; this
-        // webhook is the fallback path (e.g. the client closed the tab
-        // before confirm ran) and must set it too.
-        if (!payment.payout?.amount) {
-          payment.payout = { amount: payment.ownerEarnings, status: 'pending' };
+        // service fee) — see paymentService.ownerEarnings. The
+        // /payments/confirm route usually sets this first when the client is
+        // present; this webhook is the fallback path (e.g. the client closed
+        // the tab before confirm ran) and must set it too.
+        if (Number(payment.payoutAmount) === 0) {
+          data.payoutAmount = ownerEarnings(payment);
+          data.payoutStatus = 'pending';
         }
-        await payment.save();
+        await prisma.payment.update({ where: { id: payment.id }, data });
       }
       break;
     }
     case 'payment_intent.payment_failed': {
       const failedPayment = event.data.object;
-      await Payment.findOneAndUpdate(
-        { stripePaymentIntentId: failedPayment.id },
-        { status: 'failed' }
-      );
+      await prisma.payment.updateMany({
+        where: { stripePaymentIntentId: failedPayment.id },
+        data: { status: 'failed' }
+      });
       break;
     }
     default:
