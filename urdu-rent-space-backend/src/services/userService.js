@@ -1,5 +1,6 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
 const prisma = require('../config/prisma');
 const config = require('../config/env');
 
@@ -24,7 +25,12 @@ const getSignedJwtToken = (user) => jwt.sign(
 // version pushed to an embedded array and relied on the caller to .save();
 // here the insert is the save.
 const generateRefreshToken = async (user, deviceInfo = 'Unknown Device') => {
-  const refreshToken = jwt.sign({ id: user.id }, config.JWT_REFRESH_SECRET, { expiresIn: config.JWT_REFRESH_EXPIRES_IN });
+  // `jti` guarantees uniqueness even when two tokens are issued for the same
+  // user within the same second (iat has only second-granularity) — without
+  // it, back-to-back issuances sign byte-identical JWTs and collide on the
+  // column's unique constraint.
+  const jti = crypto.randomUUID();
+  const refreshToken = jwt.sign({ id: user.id, jti }, config.JWT_REFRESH_SECRET, { expiresIn: config.JWT_REFRESH_EXPIRES_IN });
 
   await prisma.userRefreshToken.create({
     data: {
