@@ -1,24 +1,20 @@
 const express = require('express');
 const router = express.Router();
 const { protect } = require('../middleware/auth');
-const Listing = require('../models/Listing');
-const Booking = require('../models/Booking');
+const prisma = require('../config/prisma');
 const asyncHandler = require('../middleware/asyncHandler');
 
 // @route   GET /api/v1/analytics/overview
 router.get('/overview', protect, asyncHandler(async (req, res) => {
-  const userId = req.user._id;
+  const userId = req.user.id;
 
-  const [totalListings, activeListings, totalBookings, completedBookings] = await Promise.all([
-    Listing.countDocuments({ owner: userId }),
-    Listing.countDocuments({ owner: userId, status: 'active' }),
-    Booking.countDocuments({ owner: userId }),
-    Booking.countDocuments({ owner: userId, status: 'completed' })
+  const [totalListings, activeListings, totalBookings, completedBookings, viewsAgg] = await Promise.all([
+    prisma.listing.count({ where: { ownerId: userId } }),
+    prisma.listing.count({ where: { ownerId: userId, status: 'active' } }),
+    prisma.booking.count({ where: { ownerId: userId } }),
+    prisma.booking.count({ where: { ownerId: userId, status: 'completed' } }),
+    prisma.listing.aggregate({ where: { ownerId: userId }, _sum: { statsViews: true } })
   ]);
-
-  // Calculate total views
-  const listings = await Listing.find({ owner: userId }).select('views');
-  const totalViews = listings.reduce((sum, l) => sum + (l.views || 0), 0);
 
   res.json({
     success: true,
@@ -27,7 +23,7 @@ router.get('/overview', protect, asyncHandler(async (req, res) => {
       activeListings,
       totalBookings,
       completedBookings,
-      totalViews
+      totalViews: Number(viewsAgg._sum.statsViews || 0)
     }
   });
 }));
@@ -35,47 +31,45 @@ router.get('/overview', protect, asyncHandler(async (req, res) => {
 // @route   GET /api/v1/analytics/earnings
 router.get('/earnings', protect, asyncHandler(async (req, res) => {
   const { period = '30d' } = req.query;
-  
+
   let startDate = new Date();
   if (period === '7d') startDate.setDate(startDate.getDate() - 7);
   else if (period === '30d') startDate.setDate(startDate.getDate() - 30);
   else if (period === '90d') startDate.setDate(startDate.getDate() - 90);
 
-  const bookings = await Booking.find({
-    owner: req.user._id,
-    status: 'completed',
-    createdAt: { $gte: startDate }
+  const agg = await prisma.booking.aggregate({
+    where: { ownerId: req.user.id, status: 'completed', createdAt: { gte: startDate } },
+    _sum: { pricingTotalAmount: true },
+    _count: true
   });
-
-  const totalEarnings = bookings.reduce((sum, b) => sum + (b.totalPrice || 0), 0);
 
   res.json({
     success: true,
     data: {
       period,
-      totalEarnings,
-      bookingsCount: bookings.length
+      totalEarnings: agg._sum.pricingTotalAmount || 0,
+      bookingsCount: agg._count
     }
   });
 }));
 
 // @route   GET /api/v1/analytics/listings/:id
 router.get('/listings/:id', protect, asyncHandler(async (req, res) => {
-  const listing = await Listing.findOne({ _id: req.params.id, owner: req.user._id });
+  const listing = await prisma.listing.findFirst({ where: { id: req.params.id, ownerId: req.user.id } });
 
   if (!listing) {
     return res.status(404).json({ success: false, message: 'Listing not found' });
   }
 
-  const bookings = await Booking.countDocuments({ listing: req.params.id });
+  const bookings = await prisma.booking.count({ where: { listingId: req.params.id } });
 
   res.json({
     success: true,
     data: {
-      views: listing.views || 0,
+      views: listing.statsViews || 0,
       bookings,
-      rating: listing.averageRating || 0,
-      reviewsCount: listing.reviewsCount || 0
+      rating: listing.ratingAverage || 0,
+      reviewsCount: listing.ratingCount || 0
     }
   });
 }));
