@@ -6,14 +6,9 @@
 
 require('dotenv').config();
 require('../config/env');
-const mongoose = require('mongoose');
-const Category = require('../models/Category');
-const User = require('../models/User');
-
-const connectDB = async () => {
-  await mongoose.connect(process.env.MONGODB_URI);
-  console.log('MongoDB connected');
-};
+const crypto = require('crypto');
+const prisma = require('../config/prisma');
+const userService = require('../services/userService');
 
 // Mirrors urdu-rent-space/src/lib/categories.ts + src/lib/i18n.ts (English +
 // Urdu names). `icon` stores the lucide-react icon component name.
@@ -107,24 +102,36 @@ const categories = [
 
 const seedCategories = async () => {
   for (const category of categories) {
-    await Category.findOneAndUpdate(
-      { id: category.id },
-      {
-        $set: {
-          name: category.name,
-          nameUrdu: category.nameUrdu,
-          icon: category.icon,
-          order: category.order,
-          active: true,
-          subcategories: category.subcategories.map((sub, index) => ({
-            ...sub,
-            active: true,
-            order: index
-          }))
+    const row = await prisma.category.upsert({
+      where: { code: category.id },
+      update: { name: category.name, nameUrdu: category.nameUrdu, icon: category.icon, order: category.order, active: true },
+      create: {
+        id: crypto.randomUUID(),
+        code: category.id,
+        name: category.name,
+        nameUrdu: category.nameUrdu,
+        icon: category.icon,
+        order: category.order,
+        active: true
+      }
+    });
+
+    for (const [index, sub] of category.subcategories.entries()) {
+      await prisma.subcategory.upsert({
+        where: { categoryId_code: { categoryId: row.id, code: sub.id } },
+        update: { name: sub.name, nameUrdu: sub.nameUrdu, icon: sub.icon, order: index, active: true },
+        create: {
+          id: crypto.randomUUID(),
+          categoryId: row.id,
+          code: sub.id,
+          name: sub.name,
+          nameUrdu: sub.nameUrdu,
+          icon: sub.icon,
+          order: index,
+          active: true
         }
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
+      });
+    }
   }
   console.log(`Seeded ${categories.length} categories`);
 };
@@ -139,28 +146,31 @@ const seedAdmin = async () => {
     return;
   }
 
-  let admin = await User.findOne({ email });
+  const existing = await prisma.user.findUnique({ where: { email } });
 
-  if (admin) {
+  if (existing) {
     console.log(`Admin ${email} already exists; leaving it as-is.`);
     return;
   }
 
-  admin = new User({
-    fullName: 'Super Admin',
-    email,
-    phone,
-    password,
-    role: 'both',
-    adminRole: 'superadmin',
-    status: 'active',
-    verification: {
-      email: { verified: true, verifiedAt: new Date() },
-      phone: { verified: true, verifiedAt: new Date() }
+  await prisma.user.create({
+    data: {
+      id: crypto.randomUUID(),
+      fullName: 'Super Admin',
+      email,
+      phone,
+      password: await userService.hashPassword(password),
+      role: 'both',
+      adminRole: 'superadmin',
+      isAdmin: true,
+      isSuperAdmin: true,
+      status: 'active',
+      emailVerified: true,
+      emailVerifiedAt: new Date(),
+      phoneVerified: true,
+      phoneVerifiedAt: new Date()
     }
   });
-
-  await admin.save();
   console.log(`Created super-admin ${email}`);
 };
 
@@ -170,12 +180,12 @@ const seed = async () => {
 };
 
 if (require.main === module) {
-  connectDB()
-    .then(() => seed())
+  seed()
     .then(() => {
       console.log('Seed complete.');
-      process.exit(0);
+      return prisma.$disconnect();
     })
+    .then(() => process.exit(0))
     .catch((error) => {
       console.error('Seed failed:', error);
       process.exit(1);
