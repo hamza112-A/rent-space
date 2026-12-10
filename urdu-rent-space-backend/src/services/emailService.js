@@ -1,9 +1,17 @@
-const sgMail = require('@sendgrid/mail');
+const nodemailer = require('nodemailer');
 const path = require('path');
 const fs = require('fs').promises;
 const config = require('../config/env');
 
-sgMail.setApiKey(config.SENDGRID_API_KEY);
+const transporter = nodemailer.createTransport({
+  host: config.EMAIL_HOST,
+  port: config.EMAIL_PORT,
+  secure: config.EMAIL_PORT === 465,
+  auth: {
+    user: config.EMAIL_USER,
+    pass: config.EMAIL_PASSWORD
+  }
+});
 
 /**
  * Load email template
@@ -60,7 +68,7 @@ const sendEmail = async (options) => {
     }
 
     const mailOptions = {
-      from: { email: config.EMAIL_FROM, name: 'Urdu Rent Space' },
+      from: `"Urdu Rent Space" <${config.EMAIL_FROM}>`,
       to: options.to,
       subject: options.subject,
       text: options.text,
@@ -71,8 +79,8 @@ const sendEmail = async (options) => {
     if (options.cc) mailOptions.cc = options.cc;
     if (options.bcc) mailOptions.bcc = options.bcc;
 
-    const [response] = await sgMail.send(mailOptions);
-    const messageId = response.headers['x-message-id'];
+    const info = await transporter.sendMail(mailOptions);
+    const messageId = info.messageId;
 
     console.log('Email sent successfully:', {
       to: options.to,
@@ -291,12 +299,14 @@ const sendNotificationEmail = async (user, notification) => {
  */
 const testEmailConfig = async () => {
   try {
-    if (!config.SENDGRID_API_KEY) {
-      throw new Error('SENDGRID_API_KEY is not set');
+    if (!config.EMAIL_USER || !config.EMAIL_PASSWORD) {
+      throw new Error('EMAIL_USER / EMAIL_PASSWORD is not set');
     }
     if (!config.EMAIL_FROM) {
       throw new Error('EMAIL_FROM is not set');
     }
+
+    await transporter.verify();
 
     return {
       success: true,

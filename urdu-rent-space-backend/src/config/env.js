@@ -19,7 +19,7 @@ const SECRET_KEYS = [
   'STRIPE_WEBHOOK_SECRET',
   'CLOUDINARY_API_KEY',
   'CLOUDINARY_API_SECRET',
-  'SENDGRID_API_KEY',
+  'EMAIL_PASSWORD',
   'TWILIO_AUTH_TOKEN',
   'SEED_ADMIN_PASSWORD'
 ];
@@ -100,7 +100,10 @@ const schema = Joi.object({
   CLOUDINARY_API_KEY: requiredInProduction,
   CLOUDINARY_API_SECRET: requiredInProduction,
 
-  SENDGRID_API_KEY: requiredInProduction,
+  EMAIL_HOST: Joi.string().default('smtp.gmail.com'),
+  EMAIL_PORT: Joi.number().default(587),
+  EMAIL_USER: requiredInProduction,
+  EMAIL_PASSWORD: requiredInProduction,
   EMAIL_FROM: requiredInProduction,
 
   // Twilio/SMS is optional everywhere — degrades gracefully when absent.
