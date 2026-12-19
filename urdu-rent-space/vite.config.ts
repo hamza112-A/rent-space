@@ -13,6 +13,10 @@ export default defineConfig(({ mode }) => ({
         target: process.env.VITE_DEV_PROXY_TARGET ?? "http://localhost:5000",
         changeOrigin: true,
       },
+      "/chatbot": {
+        target: process.env.VITE_DEV_CHAT_PROXY_TARGET ?? "http://localhost:8000",
+        changeOrigin: true,
+      },
     },
   },
   plugins: [react(), mode === "development" && componentTagger()].filter(Boolean),

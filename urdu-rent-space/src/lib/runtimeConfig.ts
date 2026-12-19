@@ -10,7 +10,8 @@ declare global {
 
 const defaults: Record<string, string> = {
   API_BASE_URL: '/api/v1',
-  STRIPE_PUBLISHABLE_KEY: ''
+  STRIPE_PUBLISHABLE_KEY: '',
+  CHAT_API_BASE_URL: '/chatbot'
 };
 
 export const getConfig = (key: keyof typeof defaults): string => {
