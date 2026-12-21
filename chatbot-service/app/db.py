@@ -30,12 +30,21 @@ async def close_pool() -> None:
 async def _init_chat_schema() -> None:
     """This service's own schema for conversation persistence — entirely
     separate from the `public` schema Prisma owns/migrates. Only this
-    service reads/writes `chatbot.*`."""
+    service reads/writes `chatbot.*`.
+
+    Creating a schema needs database-level CREATE privilege, which a
+    least-privilege production role (see .env.example) deliberately
+    doesn't have — there, an admin pre-creates `chatbot` and grants this
+    role CREATE *on that schema* (enough for the tables below). Locally,
+    the dev role usually has full rights and this just creates it."""
     async with _pool.acquire() as conn:
+        try:
+            await conn.execute("CREATE SCHEMA IF NOT EXISTS chatbot")
+        except asyncpg.InsufficientPrivilegeError:
+            pass
+
         await conn.execute(
             """
-            CREATE SCHEMA IF NOT EXISTS chatbot;
-
             CREATE TABLE IF NOT EXISTS chatbot.sessions (
                 id UUID PRIMARY KEY,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
