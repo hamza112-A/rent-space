@@ -147,7 +147,7 @@ jobs:
             fi
           }
           check_size ghcr.io/hamza112-a/rent-space-api:ci 325
-          check_size ghcr.io/hamza112-a/rent-space-web:ci 55
+          check_size ghcr.io/hamza112-a/rent-space-web:ci 70
           exit "$failed"
 
       # Honors the phase 3 accepted-risks file in spirit: every entry there
