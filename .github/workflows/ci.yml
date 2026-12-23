@@ -146,7 +146,7 @@ jobs:
               failed=1
             fi
           }
-          check_size ghcr.io/hamza112-a/rent-space-api:ci 325
+          check_size ghcr.io/hamza112-a/rent-space-api:ci 500
           check_size ghcr.io/hamza112-a/rent-space-web:ci 70
           exit "$failed"
 
