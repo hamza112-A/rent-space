@@ -1,18 +1,33 @@
 # Auto-loaded by `docker compose` only when no -f flag is given (i.e. local
-# dev). Adds local builds, host ports, hot reload, and the local Mongo that
-# compose.yaml deliberately doesn't know about.
+# dev). Adds local builds, host ports, hot reload, and the local Postgres
+# that compose.yaml deliberately doesn't know about.
 services:
+  migrate:
+    build:
+      context: ./urdu-rent-space-backend
+      # `runtime` has no `prisma` CLI by design (see the Dockerfile) — this
+      # needs `dev`'s full install instead.
+      target: dev
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-rentspace}:${POSTGRES_PASSWORD:-rentspace}@postgres:5432/${POSTGRES_DB:-rentspace_dev}?schema=public
+    command: ["npx", "prisma", "migrate", "deploy"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - data
+
   api:
     build:
       context: ./urdu-rent-space-backend
       target: dev
     env_file: urdu-rent-space-backend/.env
     environment:
-      MONGODB_URI: mongodb://${MONGO_APP_USER:-rentspace}:${MONGO_APP_PASSWORD:-rentspace}@mongo:27017/${MONGO_DB:-rent-space}?authSource=${MONGO_DB:-rent-space}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-rentspace}:${POSTGRES_PASSWORD:-rentspace}@postgres:5432/${POSTGRES_DB:-rentspace_dev}?schema=public
       NODE_ENV: development
     depends_on:
-      mongo:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:5000:5000"
     develop:
@@ -51,51 +66,49 @@ services:
         - action: rebuild
           path: ./urdu-rent-space/vite.config.ts
 
-  mongo:
-    image: mongo:7
+  postgres:
+    image: postgres:16-alpine
     environment:
-      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-root}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-devpassword}
-      MONGO_DB: ${MONGO_DB:-rent-space}
-      MONGO_APP_USER: ${MONGO_APP_USER:-rentspace}
-      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:-rentspace}
+      POSTGRES_USER: ${POSTGRES_USER:-rentspace}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rentspace}
+      POSTGRES_DB: ${POSTGRES_DB:-rentspace_dev}
     volumes:
-      - mongo-data:/data/db
-      - ./docker/mongo/init:/docker-entrypoint-initdb.d:ro
+      - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rentspace} -d ${POSTGRES_DB:-rentspace_dev}"]
       interval: 10s
       timeout: 5s
       start_period: 20s
       retries: 5
-    # Published for Compass/mongosh from the host. Dev only — Docker can't
-    # publish a port from a container attached solely to an internal network,
-    # and prod (phase 7) keeps this network internal. Overridable in case a
-    # locally-installed MongoDB is already using 27017.
+    # Published for a local GUI client (TablePlus, psql) from the host. Dev
+    # only — Docker can't publish a port from a container attached solely
+    # to an internal network, and prod (phase 7) keeps this network
+    # internal. Overridable in case a locally-installed Postgres (or this
+    # project's own Homebrew one) is already using 5432.
     ports:
-      - "127.0.0.1:${MONGO_HOST_PORT:-27017}:27017"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     networks:
       - data
 
-  mongo-express:
-    image: mongo-express:1-20-alpine3.19
+  adminer:
+    image: adminer:4.8.1-standalone
     profiles: [tools]
     environment:
-      ME_CONFIG_MONGODB_URL: mongodb://${MONGO_ROOT_USER:-root}:${MONGO_ROOT_PASSWORD:-devpassword}@mongo:27017/
-      ME_CONFIG_BASICAUTH: "false"
+      ADMINER_DEFAULT_SERVER: postgres
     ports:
-      - "127.0.0.1:8081:8081"
+      - "127.0.0.1:8081:8080"
     depends_on:
-      mongo:
+      postgres:
         condition: service_healthy
     networks:
       - data
 
 networks:
-  # Dev wants host access to Mongo (Compass) in addition to container access,
-  # which an internal network can't provide. Prod (phase 7) sets this true.
+  # Dev wants host access to Postgres (a GUI client) in addition to
+  # container access, which an internal network can't provide. Prod
+  # (phase 7) sets this true.
   data:
     internal: false
 
 volumes:
-  mongo-data:
+  postgres-data:

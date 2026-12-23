@@ -1,17 +1,32 @@
 # CI smoke-test overlay: `docker compose -f compose.yaml -f compose.ci.yaml
 # up -d --wait`. Builds both images locally (the base file only has
-# `image:`), runs the API against a throwaway Mongo with the phase 2 dummy
-# config (ci.env), and publishes only `web` — mirroring production's
-# "only the edge publishes ports" shape.
+# `image:`), runs the API against a throwaway Postgres with the phase 2
+# dummy config (ci.env), applies migrations via the one-off `migrate`
+# service, and publishes only `web` — mirroring production's "only the
+# edge publishes ports" shape.
 services:
+  migrate:
+    build:
+      context: ./urdu-rent-space-backend
+      # `runtime` has no `prisma` CLI by design (see the Dockerfile) — this
+      # needs `dev`'s full install instead.
+      target: dev
+    env_file: urdu-rent-space-backend/ci.env
+    command: ["npx", "prisma", "migrate", "deploy"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - data
+
   api:
     build:
       context: ./urdu-rent-space-backend
       target: runtime
     env_file: urdu-rent-space-backend/ci.env
     depends_on:
-      mongo:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   web:
     build:
@@ -20,13 +35,14 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
 
-  mongo:
-    image: mongo:7
+  postgres:
+    image: postgres:16-alpine
     environment:
-      MONGO_INITDB_ROOT_USERNAME: ci
-      MONGO_INITDB_ROOT_PASSWORD: ci
+      POSTGRES_USER: ci
+      POSTGRES_PASSWORD: ci
+      POSTGRES_DB: rentspace_ci
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      test: ["CMD-SHELL", "pg_isready -U ci -d rentspace_ci"]
       interval: 5s
       timeout: 5s
       retries: 10

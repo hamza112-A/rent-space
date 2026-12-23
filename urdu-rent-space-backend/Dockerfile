@@ -26,10 +26,16 @@ RUN npx prisma generate
 
 # ---- dev: all deps + nodemon. Compose Watch (phase 6) only syncs on
 # subsequent file *changes*, not an initial sync — the COPY below gives the
-# container a working baseline the first time it starts. ----
+# container a working baseline the first time it starts. prisma/ has to be
+# in place before `npm ci` runs so @prisma/client's postinstall can
+# generate a real client instead of a throw-stub; this stage also doubles
+# as the one-off `migrate` service's image (`npx prisma migrate deploy`),
+# which needs the `prisma` CLI this stage's full (non `--omit`) install
+# already includes. ----
 FROM base AS dev
 ENV NODE_ENV=development
 COPY package.json package-lock.json ./
+COPY prisma/ ./prisma/
 RUN --mount=type=cache,target=/root/.npm \
     npm ci
 COPY src/ ./src/
