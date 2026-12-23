@@ -58,7 +58,10 @@ const register = asyncHandler(async (req, res, next) => {
 
   const existingUser = await prisma.user.findFirst({ where: { OR: [{ email }, { phone }] } });
 
-  if (existingUser) {
+  // An existing row that never got its email verified is a stranded signup
+  // attempt (e.g. the verification email failed to send/arrive) — let it be
+  // retried instead of permanently blocking that email/phone.
+  if (existingUser && existingUser.emailVerified) {
     return next(new ErrorResponse('User already exists with this email or phone', 400));
   }
 
@@ -66,21 +69,23 @@ const register = asyncHandler(async (req, res, next) => {
   const phoneOTP = generateOTP();
   const otpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
 
-  const user = await prisma.user.create({
-    data: {
-      fullName,
-      email,
-      phone,
-      password: await userService.hashPassword(password),
-      role,
-      emailVerificationToken: emailOTP,
-      emailVerificationExpires: otpExpires,
-      emailVerificationLastSent: new Date(),
-      phoneOtp: phoneOTP,
-      phoneOtpExpires: otpExpires,
-      phoneVerificationLastSent: new Date()
-    }
-  });
+  const data = {
+    fullName,
+    email,
+    phone,
+    password: await userService.hashPassword(password),
+    role,
+    emailVerificationToken: emailOTP,
+    emailVerificationExpires: otpExpires,
+    emailVerificationLastSent: new Date(),
+    phoneOtp: phoneOTP,
+    phoneOtpExpires: otpExpires,
+    phoneVerificationLastSent: new Date()
+  };
+
+  const user = existingUser
+    ? await prisma.user.update({ where: { id: existingUser.id }, data })
+    : await prisma.user.create({ data });
 
   try {
     await Promise.all([
