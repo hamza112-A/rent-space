@@ -5,20 +5,23 @@ FROM node:${NODE_VERSION}-alpine AS base
 WORKDIR /app
 
 # ---- deps: production node_modules only, cached across builds. `prisma`
-# (the CLI) lives in devDependencies, so --omit=dev alone drops it and its
-# vulnerable transitive deps (effect, mysql2, deepmerge-ts) from the runtime
-# image; the `generate` stage below produces the real client instead.
-# Deliberately NOT --omit=optional too: sharp's platform-specific binary
-# (@img/sharp-linuxmusl-arm64 etc.) ships as an optionalDependency, and
-# omitting optional deps here breaks image processing at runtime. ----
+# (the CLI, in devDependencies) is also an optional peer of @prisma/client,
+# which npm's lockfile records as "devOptional" — reachable from both a dev
+# and an optional edge. Excluding it needs BOTH --omit=dev and
+# --omit=optional together; either alone leaves it (and its vulnerable
+# transitive deps effect/mysql2/deepmerge-ts) in. That --omit=optional also
+# drops sharp's platform binary (a plain optionalDependency, not devOptional)
+# — restored explicitly below from the `generate` stage, which has no omits. ----
 FROM base AS deps
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --omit=dev
+    npm ci --omit=dev --omit=optional
 
 # ---- generate: full deps (incl. the `prisma` CLI) just to run `prisma
-# generate` against the real schema. Only its node_modules/.prisma output
-# is copied into the runtime image — the CLI itself never ships. ----
+# generate` against the real schema. Only its node_modules/.prisma output,
+# plus sharp's musl/arm64 binary (this project's target: Oracle Cloud's
+# aarch64 VM, matching the node:22-alpine base), are copied into the
+# runtime image — the CLI itself never ships. ----
 FROM base AS generate
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
@@ -61,6 +64,8 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 COPY --from=deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=generate --chown=node:node /app/node_modules/.prisma ./node_modules/.prisma
+COPY --from=generate --chown=node:node /app/node_modules/@img/sharp-linuxmusl-arm64 ./node_modules/@img/sharp-linuxmusl-arm64
+COPY --from=generate --chown=node:node /app/node_modules/@img/sharp-libvips-linuxmusl-arm64 ./node_modules/@img/sharp-libvips-linuxmusl-arm64
 COPY --chown=node:node package.json package-lock.json ./
 COPY --chown=node:node src/ ./src/
 COPY --chown=node:node scripts/ ./scripts/
