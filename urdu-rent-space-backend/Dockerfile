@@ -4,11 +4,25 @@ ARG NODE_VERSION=22
 FROM node:${NODE_VERSION}-alpine AS base
 WORKDIR /app
 
-# ---- deps: production node_modules only, cached across builds ----
+# ---- deps: production node_modules only, cached across builds. `prisma`
+# (the CLI) is only an optional peer of @prisma/client, pulled in just to
+# run `prisma generate` — omitting it here drops it and its vulnerable
+# transitive deps (effect, mysql2, deepmerge-ts) from the runtime image
+# entirely; the `generate` stage below produces the real client instead. ----
 FROM base AS deps
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --omit=dev
+    npm ci --omit=dev --omit=optional
+
+# ---- generate: full deps (incl. the `prisma` CLI) just to run `prisma
+# generate` against the real schema. Only its node_modules/.prisma output
+# is copied into the runtime image — the CLI itself never ships. ----
+FROM base AS generate
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci
+COPY prisma/ ./prisma/
+RUN npx prisma generate
 
 # ---- dev: all deps + nodemon. Compose Watch (phase 6) only syncs on
 # subsequent file *changes*, not an initial sync — the COPY below gives the
@@ -31,6 +45,7 @@ ENV NODE_ENV=production
 RUN apk add --no-cache tini=0.19.0-r3
 
 COPY --from=deps --chown=node:node /app/node_modules ./node_modules
+COPY --from=generate --chown=node:node /app/node_modules/.prisma ./node_modules/.prisma
 COPY --chown=node:node package.json package-lock.json ./
 COPY --chown=node:node src/ ./src/
 COPY --chown=node:node scripts/ ./scripts/
