@@ -35,6 +35,14 @@ ENV API_UPSTREAM=api:5000 \
 
 COPY --from=build /app/dist /usr/share/nginx/html
 
+# The base image runs as uid 101 (nginx) by default; apk needs root to patch
+# packages (openssl/curl/c-ares/brotli/busybox — the base's `:1.27-alpine`
+# tag has drifted stale since it was last pulled), so switch to root for the
+# upgrade only and back again immediately after.
+USER root
+RUN apk upgrade --no-cache
+USER 101
+
 # The stock default.conf would otherwise be included alongside our template
 # output and conflict with it (both listen on 8080).
 RUN rm -f /etc/nginx/conf.d/default.conf
