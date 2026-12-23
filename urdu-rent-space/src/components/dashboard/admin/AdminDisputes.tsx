@@ -25,16 +25,16 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import AdminDataTable, { AdminDataTableColumn } from '@/components/admin/AdminDataTable';
 
 interface Dispute {
-  _id: string;
+  id: string;
   disputeId: string;
   complainant: {
-    _id: string;
+    id: string;
     fullName: string;
     email: string;
     avatar?: { url: string };
   };
   respondent: {
-    _id: string;
+    id: string;
     fullName: string;
     email: string;
     avatar?: { url: string };
@@ -53,13 +53,13 @@ interface Dispute {
     title: string;
   };
   assignedTo?: {
-    _id: string;
+    id: string;
     fullName: string;
   };
   createdAt: string;
   messages: Array<{
     sender: {
-      _id: string;
+      id: string;
       fullName: string;
       avatar?: { url: string };
     };
@@ -90,9 +90,9 @@ interface Dispute {
 }
 
 interface Statistics {
-  byStatus: Array<{ _id: string; count: number }>;
-  byCategory: Array<{ _id: string; count: number }>;
-  byPriority: Array<{ _id: string; count: number }>;
+  byStatus: Array<{ id: string; count: number }>;
+  byCategory: Array<{ id: string; count: number }>;
+  byPriority: Array<{ id: string; count: number }>;
   totalAwarded: Array<{ total: number }>;
   avgResolutionTime: Array<{ avgTime: number }>;
 }
@@ -163,15 +163,15 @@ const AdminDisputes: React.FC = () => {
 
     try {
       setActionSubmitting('assign');
-      await api.put(`/disputes/${selectedDispute._id}/assign`, {
-        adminId: user?._id
+      await api.put(`/disputes/${selectedDispute.id}/assign`, {
+        adminId: user?.id
       });
 
       toast.success('Success', { description: 'Dispute assigned to you' });
 
       fetchDisputes();
       if (selectedDispute) {
-        fetchDisputeDetails(selectedDispute._id);
+        fetchDisputeDetails(selectedDispute.id);
       }
     } catch (error: any) {
       toast.error('Error', { description: error.response?.data?.message || 'Failed to assign dispute' });
@@ -185,13 +185,13 @@ const AdminDisputes: React.FC = () => {
 
     try {
       setActionSubmitting('status');
-      await api.put(`/disputes/${selectedDispute._id}/status`, { status });
+      await api.put(`/disputes/${selectedDispute.id}/status`, { status });
 
       toast.success('Success', { description: 'Dispute status updated' });
 
       fetchDisputes();
       if (selectedDispute) {
-        fetchDisputeDetails(selectedDispute._id);
+        fetchDisputeDetails(selectedDispute.id);
       }
     } catch (error: any) {
       toast.error('Error', { description: error.response?.data?.message || 'Failed to update status' });
@@ -205,14 +205,14 @@ const AdminDisputes: React.FC = () => {
 
     try {
       setActionSubmitting('message');
-      await api.post(`/disputes/${selectedDispute._id}/messages`, {
+      await api.post(`/disputes/${selectedDispute.id}/messages`, {
         content: newMessage
       });
 
       setNewMessage('');
       toast.success('Success', { description: 'Message sent' });
 
-      fetchDisputeDetails(selectedDispute._id);
+      fetchDisputeDetails(selectedDispute.id);
     } catch (error: any) {
       toast.error('Error', { description: error.response?.data?.message || 'Failed to send message' });
     } finally {
@@ -230,7 +230,7 @@ const AdminDisputes: React.FC = () => {
         awardedAmount: resolutionForm.awardedAmount ? parseFloat(resolutionForm.awardedAmount) : undefined
       };
 
-      const res = await api.put(`/disputes/${selectedDispute._id}/resolve`, payload);
+      const res = await api.put(`/disputes/${selectedDispute.id}/resolve`, payload);
       const refund = res.data?.refund;
 
       if (refund?.refunded) {
@@ -340,7 +340,7 @@ const AdminDisputes: React.FC = () => {
             <MessageSquare className="h-3.5 w-3.5" />
             {dispute.messages?.length || 0}
           </span>
-          <Button variant="outline" size="sm" onClick={() => fetchDisputeDetails(dispute._id)}>
+          <Button variant="outline" size="sm" onClick={() => fetchDisputeDetails(dispute.id)}>
             <Eye className="mr-2 h-4 w-4" />
             View & Manage
           </Button>
@@ -378,7 +378,7 @@ const AdminDisputes: React.FC = () => {
             </CardHeader>
             <CardContent>
               <div className="text-2xl font-bold">
-                {statistics.byStatus.find(s => s._id === 'submitted')?.count || 0}
+                {statistics.byStatus.find(s => s.id === 'submitted')?.count || 0}
               </div>
             </CardContent>
           </Card>
@@ -389,7 +389,7 @@ const AdminDisputes: React.FC = () => {
             </CardHeader>
             <CardContent>
               <div className="text-2xl font-bold">
-                {statistics.byStatus.find(s => s._id === 'resolved')?.count || 0}
+                {statistics.byStatus.find(s => s.id === 'resolved')?.count || 0}
               </div>
             </CardContent>
           </Card>
@@ -424,7 +424,7 @@ const AdminDisputes: React.FC = () => {
           <AdminDataTable
             columns={columns}
             rows={disputes}
-            getRowKey={(dispute) => dispute._id}
+            getRowKey={(dispute) => dispute.id}
             loading={loading}
             emptyTitle="No disputes found"
           />

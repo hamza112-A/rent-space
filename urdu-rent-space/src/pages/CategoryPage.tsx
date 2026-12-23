@@ -60,7 +60,7 @@ const categoryIcons: Record<string, React.ElementType> = {
 };
 
 interface Listing {
-  _id: string;
+  id: string;
   title: string;
   category: string;
   subcategory: string;
@@ -614,7 +614,7 @@ const CategoryPage: React.FC = () => {
               ) : (
                 <div className={viewMode === 'grid' ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6' : 'space-y-4'}>
                   {listings.map((listing) => (
-                    <ListingCard key={listing._id} listing={listing} variant={viewMode} />
+                    <ListingCard key={listing.id} listing={listing} variant={viewMode} />
                   ))}
                 </div>
               )}

@@ -19,15 +19,15 @@ import { organizationApi } from '@/lib/api';
 import EmptyState from '@/components/common/EmptyState';
 
 interface Member {
-  user: { _id: string; fullName: string; email: string; phone?: string };
+  user: { id: string; fullName: string; email: string; phone?: string };
   role: 'admin' | 'staff';
   addedAt: string;
 }
 
 interface Organization {
-  _id: string;
+  id: string;
   name: string;
-  owner: { _id: string; fullName: string; email: string };
+  owner: { id: string; fullName: string; email: string };
   members: Member[];
 }
 
@@ -83,7 +83,7 @@ const Team: React.FC = () => {
       await organizationApi.updateMemberRole(userId, role);
       setOrg((prev) => prev && {
         ...prev,
-        members: prev.members.map((m) => (m.user._id === userId ? { ...m, role } : m)),
+        members: prev.members.map((m) => (m.user.id === userId ? { ...m, role } : m)),
       });
       toast.success('Role updated');
     } catch (err: any) {
@@ -96,7 +96,7 @@ const Team: React.FC = () => {
     try {
       setRemovingId(userId);
       await organizationApi.removeMember(userId);
-      setOrg((prev) => prev && { ...prev, members: prev.members.filter((m) => m.user._id !== userId) });
+      setOrg((prev) => prev && { ...prev, members: prev.members.filter((m) => m.user.id !== userId) });
       toast.success('Member removed');
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Failed to remove member');
@@ -190,7 +190,7 @@ const Team: React.FC = () => {
           )}
 
           {org?.members.map((member) => (
-            <div key={member.user._id} className="flex items-center justify-between p-3 rounded-lg border">
+            <div key={member.user.id} className="flex items-center justify-between p-3 rounded-lg border">
               <div>
                 <p className="font-medium text-foreground">{member.user.fullName}</p>
                 <p className="text-sm text-muted-foreground">{member.user.email}</p>
@@ -199,7 +199,7 @@ const Team: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <Select
                     value={member.role}
-                    onValueChange={(value) => handleRoleChange(member.user._id, value as 'admin' | 'staff')}
+                    onValueChange={(value) => handleRoleChange(member.user.id, value as 'admin' | 'staff')}
                   >
                     <SelectTrigger className="w-28">
                       <SelectValue />
@@ -213,10 +213,10 @@ const Team: React.FC = () => {
                     variant="ghost"
                     size="icon"
                     className="text-destructive hover:text-destructive"
-                    onClick={() => handleRemove(member.user._id, member.user.fullName)}
-                    disabled={removingId === member.user._id}
+                    onClick={() => handleRemove(member.user.id, member.user.fullName)}
+                    disabled={removingId === member.user.id}
                   >
-                    {removingId === member.user._id ? (
+                    {removingId === member.user.id ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
                     ) : (
                       <Trash2 className="h-4 w-4" />

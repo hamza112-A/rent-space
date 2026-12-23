@@ -123,28 +123,28 @@ const AdminAnalytics: React.FC = () => {
 
   // Prepare chart data
   const revenueChartData: any[] = revenueData?.dailyRevenue?.map((d: any) => ({
-    date: new Date(d._id).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+    date: new Date(d.id).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
     revenue: d.revenue,
     bookings: d.bookings,
   })) || [];
 
   const userGrowthData: any[] = userData?.dailyRegistrations?.map((d: any) => ({
-    date: new Date(d._id).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+    date: new Date(d.id).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
     users: d.count,
   })) || [];
 
   const roleDistributionData: any[] = userData?.roleDistribution?.map((r: any) => ({
-    name: r._id.charAt(0).toUpperCase() + r._id.slice(1),
+    name: r.id.charAt(0).toUpperCase() + r.id.slice(1),
     value: r.count,
   })) || [];
 
   const categoryDistributionData: any[] = listingData?.categoryDistribution?.map((c: any) => ({
-    name: c._id.charAt(0).toUpperCase() + c._id.slice(1),
+    name: c.id.charAt(0).toUpperCase() + c.id.slice(1),
     count: c.count,
   })) || [];
 
   const bookingStatusData: any[] = revenueData?.bookingsByStatus?.map((s: any) => ({
-    name: s._id.charAt(0).toUpperCase() + s._id.slice(1),
+    name: s.id.charAt(0).toUpperCase() + s.id.slice(1),
     value: s.count,
   })) || [];
 

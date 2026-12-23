@@ -56,7 +56,7 @@ interface EarningsSummary {
 }
 
 interface Transaction {
-  _id: string;
+  id: string;
   type: string;
   amount: number;
   status: string;
@@ -70,7 +70,7 @@ interface Transaction {
 }
 
 interface PayoutMethod {
-  _id: string;
+  id: string;
   type: 'bank_transfer' | 'jazzcash' | 'easypaisa';
   details: {
     mobileNumber?: string;
@@ -271,7 +271,7 @@ const Earnings: React.FC = () => {
     try {
       setDeletingMethodId(id);
       await earningsApi.deletePayoutMethod(id);
-      setPayoutMethods((prev) => prev.filter((m) => m._id !== id));
+      setPayoutMethods((prev) => prev.filter((m) => m.id !== id));
       toast.success('Payout method removed');
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Failed to remove payout method');
@@ -469,7 +469,7 @@ const Earnings: React.FC = () => {
               <div className="space-y-4">
                 {transactions.map((transaction) => (
                   <div
-                    key={transaction._id}
+                    key={transaction.id}
                     className="flex items-center justify-between p-3 rounded-lg hover:bg-muted/50 transition-colors"
                   >
                     <div className="flex items-center gap-3">
@@ -625,15 +625,15 @@ const Earnings: React.FC = () => {
 
             {/* Existing manual methods */}
             {payoutMethods.map((m) => (
-              <div key={m._id} className="p-3 rounded-lg border flex items-center justify-between">
+              <div key={m.id} className="p-3 rounded-lg border flex items-center justify-between">
                 <div>
                   <p className="font-medium text-foreground text-sm">{PAYOUT_METHOD_LABELS[m.type]}</p>
                   <p className="text-xs text-muted-foreground">
                     {m.details.mobileNumber || m.details.accountNumber || m.details.accountTitle}
                   </p>
                 </div>
-                <Button size="icon" variant="ghost" onClick={() => handleDeleteMethod(m._id)} disabled={deletingMethodId === m._id}>
-                  {deletingMethodId === m._id ? (
+                <Button size="icon" variant="ghost" onClick={() => handleDeleteMethod(m.id)} disabled={deletingMethodId === m.id}>
+                  {deletingMethodId === m.id ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
                     <Trash2 className="h-4 w-4 text-destructive" />

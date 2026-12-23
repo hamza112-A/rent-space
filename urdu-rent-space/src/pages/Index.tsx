@@ -44,7 +44,7 @@ const categoryIcons: Record<string, React.ElementType> = {
 };
 
 interface Listing {
-  _id: string;
+  id: string;
   title: string;
   category: string;
   pricing: { daily?: number; hourly?: number; weekly?: number; monthly?: number };
@@ -201,7 +201,7 @@ const Index: React.FC = () => {
               </div>
             ) : featuredListings.length > 0 ? (
               featuredListings.map((listing) => (
-                <ListingCard key={listing._id} listing={listing} />
+                <ListingCard key={listing.id} listing={listing} />
               ))
             ) : (
               <div className="col-span-4">

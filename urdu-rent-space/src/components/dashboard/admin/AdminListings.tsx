@@ -17,7 +17,7 @@ import FilterBar, { ActiveFilter } from '@/components/filters/FilterBar';
 import AdminDataTable, { AdminDataTableColumn } from '@/components/admin/AdminDataTable';
 
 interface Listing {
-  _id: string;
+  id: string;
   title: string;
   category: string;
   status: string;
@@ -75,7 +75,7 @@ const AdminListings: React.FC = () => {
     if (!actionDialog.listing) return;
     try {
       setActionLoading(true);
-      const id = actionDialog.listing._id;
+      const id = actionDialog.listing.id;
       if (actionDialog.type === 'status') {
         await adminApi.updateListingStatus(id, { status: actionData.status, reason: actionData.reason });
         toast.success(`Listing ${actionData.status}`);
@@ -203,7 +203,7 @@ const AdminListings: React.FC = () => {
           <AdminDataTable
             columns={columns}
             rows={listings}
-            getRowKey={(listing) => listing._id}
+            getRowKey={(listing) => listing.id}
             loading={loading}
             emptyTitle={t.common.noResults}
           />

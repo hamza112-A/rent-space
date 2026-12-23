@@ -6,7 +6,7 @@ import { MapPin, Star, CheckCircle2, Sparkles } from 'lucide-react';
 import { useLanguage } from '@/contexts/LanguageContext';
 
 export interface ListingCardData {
-  _id: string;
+  id: string;
   title: string;
   images: { url: string }[];
   pricing: { daily?: number; hourly?: number; weekly?: number; monthly?: number };
@@ -45,7 +45,7 @@ const ListingCard: React.FC<ListingCardProps> = ({
     : (listing.location?.city || 'Pakistan');
 
   return (
-    <Link to={`/listing/${listing._id}`}>
+    <Link to={`/listing/${listing.id}`}>
       <Card className={`overflow-hidden transition-all duration-300 hover:shadow-lg hover:-translate-y-1 h-full ${isList ? 'flex' : ''}`}>
         <div className={`relative bg-muted ${isList ? 'w-48 flex-shrink-0' : 'h-48'}`}>
           {listing.images?.[0]?.url ? (

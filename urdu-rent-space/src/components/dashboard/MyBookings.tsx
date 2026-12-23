@@ -35,9 +35,9 @@ import { bookingApi, messageApi } from '@/lib/api';
 import { toast } from 'sonner';
 
 interface Booking {
-  _id: string;
+  id: string;
   listing: {
-    _id: string;
+    id: string;
     title: string;
     images?: { url: string }[];
     location?: { address?: string; city?: string };
@@ -47,13 +47,13 @@ interface Booking {
     };
   };
   renter?: {
-    _id: string;
+    id: string;
     fullName: string;
     phone?: string;
     email?: string;
   };
   owner?: {
-    _id: string;
+    id: string;
     fullName: string;
     phone?: string;
     email?: string;
@@ -178,7 +178,7 @@ const MyBookings: React.FC<MyBookingsProps> = ({ perspective, onNavigateTab }) =
     if (!approveBooking) return;
     setApproveSubmitting(true);
     try {
-      await bookingApi.approve(approveBooking._id);
+      await bookingApi.approve(approveBooking.id);
       toast.success('Booking approved');
       setApproveBooking(null);
       fetchBookings();
@@ -206,7 +206,7 @@ const MyBookings: React.FC<MyBookingsProps> = ({ perspective, onNavigateTab }) =
 
     setRejectSubmitting(true);
     try {
-      await bookingApi.reject(rejectBooking._id, { reason });
+      await bookingApi.reject(rejectBooking.id, { reason });
       toast.success('Booking rejected');
       setRejectBooking(null);
       fetchBookings();
@@ -239,7 +239,7 @@ const MyBookings: React.FC<MyBookingsProps> = ({ perspective, onNavigateTab }) =
 
     try {
       setReviewSubmitting(true);
-      await bookingApi.addReview(reviewBooking._id, {
+      await bookingApi.addReview(reviewBooking.id, {
         rating: reviewRating,
         comment: reviewComment.trim()
       });
@@ -360,8 +360,8 @@ const MyBookings: React.FC<MyBookingsProps> = ({ perspective, onNavigateTab }) =
       return;
     }
     sessionStorage.setItem('pending_conversation', JSON.stringify({
-      participantId: otherParty._id,
-      listingId: booking.listing?._id,
+      participantId: otherParty.id,
+      listingId: booking.listing?.id,
     }));
     setDetailsOpen(false);
     onNavigateTab?.('messages');
@@ -370,9 +370,9 @@ const MyBookings: React.FC<MyBookingsProps> = ({ perspective, onNavigateTab }) =
   const goToDispute = (booking: Booking, isRenterView: boolean) => {
     const otherParty = isRenterView ? booking.owner : booking.renter;
     sessionStorage.setItem('dispute_prefill', JSON.stringify({
-      bookingId: booking._id,
-      bookingCode: (booking as any).bookingId || booking._id,
-      respondentId: otherParty?._id,
+      bookingId: booking.id,
+      bookingCode: (booking as any).bookingId || booking.id,
+      respondentId: otherParty?.id,
       respondentName: otherParty?.fullName,
       listingTitle: booking.listing?.title,
     }));
@@ -381,8 +381,8 @@ const MyBookings: React.FC<MyBookingsProps> = ({ perspective, onNavigateTab }) =
   };
 
   const handleBookAgain = (booking: Booking) => {
-    if (booking.listing?._id) {
-      window.open(`/listing/${booking.listing._id}`, '_blank');
+    if (booking.listing?.id) {
+      window.open(`/listing/${booking.listing.id}`, '_blank');
     }
   };
 
@@ -460,7 +460,7 @@ const MyBookings: React.FC<MyBookingsProps> = ({ perspective, onNavigateTab }) =
             [...filteredIncoming]
               .sort((a, b) => (a.status === 'pending' ? -1 : 0) - (b.status === 'pending' ? -1 : 0))
               .map((booking) => (
-              <Card key={booking._id} className="overflow-hidden">
+              <Card key={booking.id} className="overflow-hidden">
                 <CardContent className="p-0">
                   <div className="flex flex-col sm:flex-row">
                     <div className="w-full sm:w-48 h-40 sm:h-auto flex-shrink-0 bg-muted">
@@ -582,7 +582,7 @@ const MyBookings: React.FC<MyBookingsProps> = ({ perspective, onNavigateTab }) =
             </Card>
           ) : (
             filteredOutgoing.map((booking) => (
-              <Card key={booking._id} className="overflow-hidden">
+              <Card key={booking.id} className="overflow-hidden">
                 <CardContent className="p-0">
                   <div className="flex flex-col sm:flex-row">
                     <div className="w-full sm:w-48 h-40 sm:h-auto flex-shrink-0 bg-muted">

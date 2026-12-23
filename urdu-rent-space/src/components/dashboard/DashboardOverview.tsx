@@ -54,7 +54,7 @@ interface OwnerOverview {
 }
 
 interface BorrowerBooking {
-  _id: string;
+  id: string;
   startDate: string;
   endDate: string;
   status: string;
@@ -62,7 +62,7 @@ interface BorrowerBooking {
 }
 
 interface SavedListing {
-  _id: string;
+  id: string;
   title: string;
   images?: { url: string }[];
   pricing?: { daily?: number; hourly?: number; weekly?: number; monthly?: number };
@@ -399,7 +399,7 @@ const DashboardOverview: React.FC<DashboardOverviewProps> = ({ perspective, onNa
                 <div className="space-y-3">
                   {borrower.upcomingBookings.map((booking) => (
                     <button
-                      key={booking._id}
+                      key={booking.id}
                       onClick={() => goTo('bookings')}
                       className="w-full flex items-center justify-between p-3 rounded-lg bg-muted/50 hover:bg-muted transition-colors text-left"
                     >
@@ -456,8 +456,8 @@ const DashboardOverview: React.FC<DashboardOverviewProps> = ({ perspective, onNa
                 const price = listing.pricing?.daily ?? listing.pricing?.hourly ?? listing.pricing?.weekly ?? listing.pricing?.monthly;
                 return (
                   <button
-                    key={listing._id}
-                    onClick={() => navigate(`/listing/${listing._id}`)}
+                    key={listing.id}
+                    onClick={() => navigate(`/listing/${listing.id}`)}
                     className="flex items-center gap-3 p-2 rounded-lg hover:bg-muted transition-colors text-left"
                   >
                     <div className="w-14 h-14 rounded-md bg-muted overflow-hidden flex-shrink-0">

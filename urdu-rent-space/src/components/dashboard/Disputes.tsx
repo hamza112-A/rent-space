@@ -56,7 +56,7 @@ import { toast } from 'sonner';
 import EmptyState from '@/components/common/EmptyState';
 
 interface SearchUser {
-  _id: string;
+  id: string;
   fullName: string;
   email: string;
   phone?: string;
@@ -66,7 +66,7 @@ interface SearchUser {
 
 interface DisputeMessage {
   sender: {
-    _id: string;
+    id: string;
     fullName: string;
     avatar?: { url: string };
   };
@@ -82,10 +82,10 @@ interface TimelineEvent {
 }
 
 interface Dispute {
-  _id: string;
+  id: string;
   disputeId: string;
-  complainant: { _id: string; fullName: string; avatar?: { url: string } };
-  respondent: { _id: string; fullName: string; avatar?: { url: string } };
+  complainant: { id: string; fullName: string; avatar?: { url: string } };
+  respondent: { id: string; fullName: string; avatar?: { url: string } };
   category: string;
   subject: string;
   description: string;
@@ -172,7 +172,7 @@ const Disputes: React.FC = () => {
       }));
       if (prefill.respondentId) {
         setSelectedUser({
-          _id: prefill.respondentId,
+          id: prefill.respondentId,
           fullName: prefill.respondentName || 'User',
           email: '',
           role: '',
@@ -235,7 +235,7 @@ const Disputes: React.FC = () => {
     }
     try {
       const payload = new FormData();
-      payload.append('respondentId', selectedUser._id);
+      payload.append('respondentId', selectedUser.id);
       if (formData.bookingId) payload.append('bookingId', formData.bookingId);
       payload.append('category', formData.category);
       payload.append('subject', formData.subject);
@@ -260,10 +260,10 @@ const Disputes: React.FC = () => {
     if (!selectedDispute || !newMessage.trim()) return;
     try {
       setSendingMessage(true);
-      await api.post(`/disputes/${selectedDispute._id}/messages`, { content: newMessage });
+      await api.post(`/disputes/${selectedDispute.id}/messages`, { content: newMessage });
       setNewMessage('');
       toast.success('Message sent');
-      const res = await api.get(`/disputes/${selectedDispute._id}`);
+      const res = await api.get(`/disputes/${selectedDispute.id}`);
       setSelectedDispute(res.data.data);
     } catch (err: any) {
       toast.error('Error', { description: err.response?.data?.message || 'Failed to send message' });
@@ -358,7 +358,7 @@ const Disputes: React.FC = () => {
                         </CommandEmpty>
                         <CommandGroup>
                           {searchedUsers.map((u) => (
-                            <CommandItem key={u._id} value={u._id} onSelect={() => { setSelectedUser(u); setUserSearchOpen(false); }}>
+                            <CommandItem key={u.id} value={u.id} onSelect={() => { setSelectedUser(u); setUserSearchOpen(false); }}>
                               <div className="flex items-center gap-3 w-full">
                                 <Avatar className="h-8 w-8">
                                   <AvatarImage src={u.avatar?.url} />
@@ -514,10 +514,10 @@ const Disputes: React.FC = () => {
       ) : (
         <div className="grid gap-4">
           {filteredDisputes.map((dispute) => {
-            const isComplainant = dispute.complainant?._id === user?._id;
+            const isComplainant = dispute.complainant?.id === user?.id;
             const otherParty = isComplainant ? dispute.respondent : dispute.complainant;
             return (
-              <Card key={dispute._id} className="hover:shadow-md transition-shadow">
+              <Card key={dispute.id} className="hover:shadow-md transition-shadow">
                 <CardHeader>
                   <div className="flex justify-between items-start">
                     <div className="space-y-1">
@@ -558,7 +558,7 @@ const Disputes: React.FC = () => {
                         <MessageSquare className="h-4 w-4" />
                         <span>{dispute.messages?.length || 0} messages</span>
                       </div>
-                      <Button variant="outline" size="sm" onClick={() => fetchDisputeDetails(dispute._id)}>
+                      <Button variant="outline" size="sm" onClick={() => fetchDisputeDetails(dispute.id)}>
                         <Eye className="mr-2 h-4 w-4" />
                         View Details
                       </Button>
@@ -777,7 +777,7 @@ const Disputes: React.FC = () => {
                             <EmptyState title="No messages yet" />
                           ) : (
                             selectedDispute.messages.map((msg, idx) => {
-                              const isMe = msg.sender?._id === user?._id;
+                              const isMe = msg.sender?.id === user?.id;
                               return (
                                 <div key={idx} className={`flex gap-3 ${isMe ? 'flex-row-reverse' : ''}`}>
                                   <Avatar className="h-8 w-8 flex-shrink-0">

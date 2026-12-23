@@ -1009,7 +1009,7 @@ const AccountSettings: React.FC = () => {
             <div className="space-y-3">
               {paymentMethods.map((method) => (
                 <div
-                  key={method._id}
+                  key={method.id}
                   className="flex items-center justify-between p-3 rounded-lg border"
                 >
                   <div className="flex items-center gap-3">
@@ -1033,20 +1033,20 @@ const AccountSettings: React.FC = () => {
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={() => handleSetDefaultPaymentMethod(method._id)}
-                        disabled={paymentActionId === method._id}
+                        onClick={() => handleSetDefaultPaymentMethod(method.id)}
+                        disabled={paymentActionId === method.id}
                       >
-                        {paymentActionId === method._id ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Set Default'}
+                        {paymentActionId === method.id ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Set Default'}
                       </Button>
                     )}
                     <Button
                       variant="ghost"
                       size="icon"
                       className="text-destructive hover:text-destructive"
-                      onClick={() => handleDeletePaymentMethod(method._id)}
-                      disabled={paymentActionId === method._id}
+                      onClick={() => handleDeletePaymentMethod(method.id)}
+                      disabled={paymentActionId === method.id}
                     >
-                      {paymentActionId === method._id ? (
+                      {paymentActionId === method.id ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
                       ) : (
                         <Trash2 className="h-4 w-4" />

@@ -182,7 +182,7 @@ const AdminDashboard: React.FC = () => {
                 <EmptyState title={t.common.noResults} className="py-4" />
               ) : (
                 recentUsers.map((user) => (
-                  <div key={user._id} className="flex items-center justify-between">
+                  <div key={user.id} className="flex items-center justify-between">
                     <div>
                       <p className="font-medium">{user.fullName}</p>
                       <p className="text-sm text-muted-foreground">{user.email}</p>
@@ -203,7 +203,7 @@ const AdminDashboard: React.FC = () => {
                 <EmptyState title={t.common.noResults} className="py-4" />
               ) : (
                 recentBookings.map((booking) => (
-                  <div key={booking._id} className="flex items-center justify-between">
+                  <div key={booking.id} className="flex items-center justify-between">
                     <div>
                       <p className="font-medium">{booking.listing?.title}</p>
                       <p className="text-sm text-muted-foreground">by {booking.renter?.fullName}</p>

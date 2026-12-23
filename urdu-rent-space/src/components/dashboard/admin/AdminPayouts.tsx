@@ -9,8 +9,8 @@ import { toast } from 'sonner';
 import AdminDataTable, { AdminDataTableColumn } from '@/components/admin/AdminDataTable';
 
 interface Payout {
-  _id: string;
-  user: { _id: string; fullName: string; email: string };
+  id: string;
+  user: { id: string; fullName: string; email: string };
   amount: number;
   currency: string;
   method: string;
@@ -22,7 +22,7 @@ interface Payout {
 }
 
 interface PayoutTotal {
-  _id: string;
+  id: string;
   amount: number;
   count: number;
 }
@@ -100,7 +100,7 @@ const AdminPayouts: React.FC = () => {
 
   const formatCurrency = (amount: number, currency = 'PKR') => `${currency} ${amount.toLocaleString()}`;
 
-  const totalFor = (status: string) => totals.find((t) => t._id === status);
+  const totalFor = (status: string) => totals.find((t) => t.id === status);
 
   const columns: AdminDataTableColumn<Payout>[] = [
     {
@@ -146,16 +146,16 @@ const AdminPayouts: React.FC = () => {
               size="sm"
               variant="outline"
               className="gap-1 text-destructive"
-              onClick={() => handleMarkFailed(p._id)}
-              disabled={actionLoading === `${p._id}-failed`}
+              onClick={() => handleMarkFailed(p.id)}
+              disabled={actionLoading === `${p.id}-failed`}
             >
               <XCircle className="h-3.5 w-3.5" /> Failed
             </Button>
             <Button
               size="sm"
               className="gap-1"
-              onClick={() => handleMarkPaid(p._id)}
-              disabled={actionLoading === `${p._id}-paid`}
+              onClick={() => handleMarkPaid(p.id)}
+              disabled={actionLoading === `${p.id}-paid`}
             >
               <CheckCircle2 className="h-3.5 w-3.5" /> Mark Paid
             </Button>
@@ -208,7 +208,7 @@ const AdminPayouts: React.FC = () => {
           <AdminDataTable
             columns={columns}
             rows={payouts}
-            getRowKey={(p) => p._id}
+            getRowKey={(p) => p.id}
             loading={loading}
             emptyTitle="Nothing here"
           />

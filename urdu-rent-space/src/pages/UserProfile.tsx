@@ -25,9 +25,9 @@ import {
 } from 'lucide-react';
 
 interface Review {
-  _id: string;
+  id: string;
   reviewerId: {
-    _id: string;
+    id: string;
     fullName: string;
     profileImage?: { url: string };
   };
@@ -313,7 +313,7 @@ const UserProfile: React.FC = () => {
                 ) : (
                   <>
                     {reviews.map((review) => (
-                      <div key={review._id}>
+                      <div key={review.id}>
                         <div className="flex items-start gap-4">
                           <Avatar>
                             <AvatarImage src={review.reviewerId?.profileImage?.url} />

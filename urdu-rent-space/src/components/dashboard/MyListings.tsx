@@ -61,7 +61,7 @@ const stripePromise = loadStripe(getConfig('STRIPE_PUBLISHABLE_KEY') || 'pk_test
 const FEATURED_BOOST = { price: 199, days: 3, currency: 'PKR' };
 
 interface Listing {
-  _id: string;
+  id: string;
   title: string;
   category: { name: string } | string;
   pricing: { hourly?: number; daily?: number; weekly?: number; monthly?: number };
@@ -214,7 +214,7 @@ const MyListings: React.FC = () => {
     try {
       setActioningId(listingId);
       await listingApi.delete(listingId);
-      setListings(listings.filter(l => l._id !== listingId));
+      setListings(listings.filter(l => l.id !== listingId));
       toast.success('Listing deleted successfully');
     } catch (err) {
       toast.error('Failed to delete listing');
@@ -228,7 +228,7 @@ const MyListings: React.FC = () => {
       setActioningId(listingId);
       await listingApi.update(listingId, { status: newStatus } as any);
       setListings(listings.map(l =>
-        l._id === listingId ? { ...l, status: newStatus } : l
+        l.id === listingId ? { ...l, status: newStatus } : l
       ));
       toast.success(`Listing ${newStatus === 'active' ? 'activated' : 'paused'} successfully`);
     } catch (err) {
@@ -250,7 +250,7 @@ const MyListings: React.FC = () => {
   };
 
   const onListingFeatured = (listingId: string) => {
-    setListings(listings.map(l => (l._id === listingId ? { ...l, featured: true } : l)));
+    setListings(listings.map(l => (l.id === listingId ? { ...l, featured: true } : l)));
     setFeatureListing(null);
   };
 
@@ -258,9 +258,9 @@ const MyListings: React.FC = () => {
     if (!featureListing) return;
     setUsingCredit(true);
     try {
-      await listingApi.featureWithCredit(featureListing._id);
+      await listingApi.featureWithCredit(featureListing.id);
       toast.success('Listing featured!');
-      onListingFeatured(featureListing._id);
+      onListingFeatured(featureListing.id);
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Failed to feature listing');
     } finally {
@@ -315,7 +315,7 @@ const MyListings: React.FC = () => {
     try {
       const res = await listingApi.renew(listingId);
       const updated = res.data?.data;
-      setListings((prev) => prev.map((l) => (l._id === listingId ? { ...l, ...updated } : l)));
+      setListings((prev) => prev.map((l) => (l.id === listingId ? { ...l, ...updated } : l)));
       toast.success('Listing renewed');
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Failed to renew listing');
@@ -473,7 +473,7 @@ const MyListings: React.FC = () => {
       {filteredListings.length > 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {filteredListings.map((listing) => (
-            <Card key={listing._id} className="overflow-hidden hover:shadow-lg transition-shadow">
+            <Card key={listing.id} className="overflow-hidden hover:shadow-lg transition-shadow">
               <div className="flex">
                 <div className="w-32 h-32 sm:w-40 sm:h-40 flex-shrink-0 bg-muted">
                   {listing.images?.[0]?.url ? (
@@ -540,10 +540,10 @@ const MyListings: React.FC = () => {
                               size="sm"
                               variant="outline"
                               className="h-6 px-2 gap-1 ml-auto"
-                              onClick={() => handleRenew(listing._id)}
-                              disabled={renewingId === listing._id}
+                              onClick={() => handleRenew(listing.id)}
+                              disabled={renewingId === listing.id}
                             >
-                              <RefreshCw className={`h-3 w-3 ${renewingId === listing._id ? 'animate-spin' : ''}`} /> Renew
+                              <RefreshCw className={`h-3 w-3 ${renewingId === listing.id ? 'animate-spin' : ''}`} /> Renew
                             </Button>
                           </div>
                         );
@@ -556,18 +556,18 @@ const MyListings: React.FC = () => {
                             size="sm"
                             variant="outline"
                             className="h-6 px-2 gap-1 ml-auto"
-                            onClick={() => handleRenew(listing._id)}
-                            disabled={renewingId === listing._id}
+                            onClick={() => handleRenew(listing.id)}
+                            disabled={renewingId === listing.id}
                           >
-                            <RefreshCw className={`h-3 w-3 ${renewingId === listing._id ? 'animate-spin' : ''}`} /> Renew
+                            <RefreshCw className={`h-3 w-3 ${renewingId === listing.id ? 'animate-spin' : ''}`} /> Renew
                           </Button>
                         </div>
                       )}
                     </div>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" size="icon" className="h-8 w-8" disabled={actioningId === listing._id}>
-                          {actioningId === listing._id ? (
+                        <Button variant="ghost" size="icon" className="h-8 w-8" disabled={actioningId === listing.id}>
+                          {actioningId === listing.id ? (
                             <Loader2 className="h-4 w-4 animate-spin" />
                           ) : (
                             <MoreVertical className="h-4 w-4" />
@@ -575,10 +575,10 @@ const MyListings: React.FC = () => {
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
-                        <DropdownMenuItem onClick={() => navigate(`/listing/${listing._id}`)}>
+                        <DropdownMenuItem onClick={() => navigate(`/listing/${listing.id}`)}>
                           <Eye className="h-4 w-4 mr-2" /> {t.listing.viewDetails}
                         </DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => navigate(`/edit-listing/${listing._id}`)}>
+                        <DropdownMenuItem onClick={() => navigate(`/edit-listing/${listing.id}`)}>
                           <Edit className="h-4 w-4 mr-2" /> {t.common.edit}
                         </DropdownMenuItem>
                         {!listing.featured && (
@@ -587,17 +587,17 @@ const MyListings: React.FC = () => {
                           </DropdownMenuItem>
                         )}
                         {listing.status === 'active' ? (
-                          <DropdownMenuItem onClick={() => handleStatusChange(listing._id, 'paused')}>
+                          <DropdownMenuItem onClick={() => handleStatusChange(listing.id, 'paused')}>
                             <Pause className="h-4 w-4 mr-2" /> {t.booking.pending}
                           </DropdownMenuItem>
                         ) : (
-                          <DropdownMenuItem onClick={() => handleStatusChange(listing._id, 'active')}>
+                          <DropdownMenuItem onClick={() => handleStatusChange(listing.id, 'active')}>
                             <Play className="h-4 w-4 mr-2" /> {t.listing.available}
                           </DropdownMenuItem>
                         )}
                         <DropdownMenuItem
                           className="text-destructive"
-                          onClick={() => handleDelete(listing._id)}
+                          onClick={() => handleDelete(listing.id)}
                         >
                           <Trash2 className="h-4 w-4 mr-2" /> {t.common.delete}
                         </DropdownMenuItem>
@@ -669,10 +669,10 @@ const MyListings: React.FC = () => {
           ) : featureListing ? (
             <Elements stripe={stripePromise}>
               <BoostPaymentForm
-                listingId={featureListing._id}
+                listingId={featureListing.id}
                 amount={FEATURED_BOOST.price}
                 days={FEATURED_BOOST.days}
-                onSuccess={() => onListingFeatured(featureListing._id)}
+                onSuccess={() => onListingFeatured(featureListing.id)}
                 onCancel={() => setShowBoostPayment(false)}
               />
             </Elements>

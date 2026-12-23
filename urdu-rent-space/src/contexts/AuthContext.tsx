@@ -3,7 +3,7 @@ import { authApi, userApi } from '@/lib/api';
 import { getConfig } from '@/lib/runtimeConfig';
 
 interface User {
-  _id: string;
+  id: string;
   fullName: string;
   email: string;
   phone?: string;

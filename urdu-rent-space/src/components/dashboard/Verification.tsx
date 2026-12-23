@@ -208,11 +208,11 @@ const Verification: React.FC = () => {
 
   // --- Email/Phone OTP flow ---
   const startOtpStep = async (type: 'email' | 'phone') => {
-    if (!user?._id) return;
+    if (!user?.id) return;
     setOtp('');
     setOtpStep(type);
     try {
-      await authApi.resendOTP({ userId: user._id, type });
+      await authApi.resendOTP({ userId: user.id, type });
       setResendCooldown(60);
       toast.success(`Code sent to your ${type}`);
     } catch (err: any) {
@@ -221,10 +221,10 @@ const Verification: React.FC = () => {
   };
 
   const handleResendOtp = async () => {
-    if (!user?._id || !otpStep || resendCooldown > 0 || resending) return;
+    if (!user?.id || !otpStep || resendCooldown > 0 || resending) return;
     try {
       setResending(true);
-      await authApi.resendOTP({ userId: user._id, type: otpStep });
+      await authApi.resendOTP({ userId: user.id, type: otpStep });
       setResendCooldown(60);
       toast.success('Code resent');
     } catch (err: any) {
@@ -235,10 +235,10 @@ const Verification: React.FC = () => {
   };
 
   const handleVerifyOtp = async () => {
-    if (!user?._id || !otpStep || otp.length !== 6) return;
+    if (!user?.id || !otpStep || otp.length !== 6) return;
     setOtpSubmitting(true);
     try {
-      await authApi.verifyOTP({ userId: user._id, otp, type: otpStep });
+      await authApi.verifyOTP({ userId: user.id, otp, type: otpStep });
       toast.success(`${otpStep === 'email' ? 'Email' : 'Phone'} verified!`);
       setOtpStep(null);
       fetchVerificationStatus();

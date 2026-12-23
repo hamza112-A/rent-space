@@ -54,8 +54,8 @@ import {
 } from 'lucide-react';
 
 interface Message {
-  _id: string;
-  sender: { _id: string; fullName: string };
+  id: string;
+  sender: { id: string; fullName: string };
   content: string;
   attachments?: { url: string; type: string }[];
   read: boolean;
@@ -63,12 +63,12 @@ interface Message {
 }
 
 interface Conversation {
-  _id: string;
-  participants: Array<{ _id: string; fullName: string; profileImage?: { url: string } }>;
-  listing?: { _id: string; title: string; images?: Array<{ url: string }> };
+  id: string;
+  participants: Array<{ id: string; fullName: string; profileImage?: { url: string } }>;
+  listing?: { id: string; title: string; images?: Array<{ url: string }> };
   lastMessage?: { content: string; createdAt: string; read: boolean };
   unreadCount?: number;
-  booking?: { _id: string; bookingId: string; status: string };
+  booking?: { id: string; bookingId: string; status: string };
   updatedAt: string;
 }
 
@@ -109,7 +109,7 @@ const Messages: React.FC<MessagesProps> = ({ onNavigateTab }) => {
 
   useEffect(() => {
     if (selectedConversation) {
-      fetchMessages(selectedConversation._id);
+      fetchMessages(selectedConversation.id);
     }
   }, [selectedConversation]);
 
@@ -144,7 +144,7 @@ const Messages: React.FC<MessagesProps> = ({ onNavigateTab }) => {
       const conversation = res.data?.data;
       if (conversation) {
         setConversations((prev) => {
-          const exists = prev.some((c) => c._id === conversation._id);
+          const exists = prev.some((c) => c.id === conversation.id);
           return exists ? prev : [conversation, ...prev];
         });
         setSelectedConversation(conversation);
@@ -172,9 +172,9 @@ const Messages: React.FC<MessagesProps> = ({ onNavigateTab }) => {
 
     try {
       setSending(true);
-      await messageApi.sendMessage(selectedConversation._id, { content: newMessage });
+      await messageApi.sendMessage(selectedConversation.id, { content: newMessage });
       setNewMessage('');
-      fetchMessages(selectedConversation._id);
+      fetchMessages(selectedConversation.id);
       fetchConversations();
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Failed to send message');
@@ -190,8 +190,8 @@ const Messages: React.FC<MessagesProps> = ({ onNavigateTab }) => {
       setSending(true);
       const formData = new FormData();
       formData.append('images', file);
-      await messageApi.sendAttachment(selectedConversation._id, formData);
-      fetchMessages(selectedConversation._id);
+      await messageApi.sendAttachment(selectedConversation.id, formData);
+      fetchMessages(selectedConversation.id);
       fetchConversations();
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Failed to send attachment');
@@ -202,7 +202,7 @@ const Messages: React.FC<MessagesProps> = ({ onNavigateTab }) => {
   };
 
   const getOtherParticipant = (conversation: Conversation) => {
-    return conversation.participants.find((p) => p._id !== user?._id) || conversation.participants[0];
+    return conversation.participants.find((p) => p.id !== user?.id) || conversation.participants[0];
   };
 
   const formatTime = (dateString: string) => {
@@ -221,12 +221,12 @@ const Messages: React.FC<MessagesProps> = ({ onNavigateTab }) => {
   const handleToggleBlock = async (conversation: Conversation) => {
     const other = getOtherParticipant(conversation);
     try {
-      const res = await safetyApi.toggleBlock(other._id);
+      const res = await safetyApi.toggleBlock(other.id);
       const blocked = res.data?.data?.blocked;
       setBlockedIds((prev) => {
         const next = new Set(prev);
-        if (blocked) next.add(other._id);
-        else next.delete(other._id);
+        if (blocked) next.add(other.id);
+        else next.delete(other.id);
         return next;
       });
       toast.success(blocked ? `Blocked ${other.fullName}` : `Unblocked ${other.fullName}`);
@@ -249,10 +249,10 @@ const Messages: React.FC<MessagesProps> = ({ onNavigateTab }) => {
     const other = getOtherParticipant(selectedConversation);
     setReportSubmitting(true);
     try {
-      await safetyApi.reportUser(other._id, {
+      await safetyApi.reportUser(other.id, {
         reason: reportReason,
         description: reportNote.trim() || undefined,
-        conversationId: selectedConversation._id,
+        conversationId: selectedConversation.id,
       });
       toast.success('Report submitted. Our team will review it.');
       setReportOpen(false);
@@ -272,9 +272,9 @@ const Messages: React.FC<MessagesProps> = ({ onNavigateTab }) => {
     if (!conversation.booking) return;
     const other = getOtherParticipant(conversation);
     sessionStorage.setItem('dispute_prefill', JSON.stringify({
-      bookingId: conversation.booking._id,
+      bookingId: conversation.booking.id,
       bookingCode: conversation.booking.bookingId,
-      respondentId: other._id,
+      respondentId: other.id,
       respondentName: other.fullName,
       listingTitle: conversation.listing?.title,
     }));
@@ -329,10 +329,10 @@ const Messages: React.FC<MessagesProps> = ({ onNavigateTab }) => {
               ) : (
                 filteredConversations.map((conv) => {
                   const other = getOtherParticipant(conv);
-                  const isSelected = selectedConversation?._id === conv._id;
+                  const isSelected = selectedConversation?.id === conv.id;
                   return (
                     <button
-                      key={conv._id}
+                      key={conv.id}
                       onClick={() => setSelectedConversation(conv)}
                       className={`w-full p-4 flex items-start gap-3 hover:bg-muted/50 transition-colors border-b ${
                         isSelected ? 'bg-muted' : ''
@@ -370,7 +370,7 @@ const Messages: React.FC<MessagesProps> = ({ onNavigateTab }) => {
                           )}
                           {conv.booking && (
                             <Badge variant="outline" className="text-[10px] py-0 px-1 h-4">
-                              Booking #{conv.booking.bookingId?.slice(-6) || conv.booking._id.slice(-6)}
+                              Booking #{conv.booking.bookingId?.slice(-6) || conv.booking.id.slice(-6)}
                             </Badge>
                           )}
                         </div>
@@ -441,7 +441,7 @@ const Messages: React.FC<MessagesProps> = ({ onNavigateTab }) => {
                       size="sm"
                       variant="outline"
                       className="gap-1 hidden sm:flex"
-                      onClick={() => window.open(`/listing/${selectedConversation.listing?._id}`, '_blank')}
+                      onClick={() => window.open(`/listing/${selectedConversation.listing?.id}`, '_blank')}
                     >
                       <CalendarPlus className="h-3.5 w-3.5" /> Request to book
                     </Button>
@@ -466,7 +466,7 @@ const Messages: React.FC<MessagesProps> = ({ onNavigateTab }) => {
                       )}
                       <DropdownMenuItem onClick={() => handleToggleBlock(selectedConversation)}>
                         <ShieldOff className="h-4 w-4 mr-2" />
-                        {blockedIds.has(getOtherParticipant(selectedConversation)._id) ? 'Unblock user' : 'Block user'}
+                        {blockedIds.has(getOtherParticipant(selectedConversation).id) ? 'Unblock user' : 'Block user'}
                       </DropdownMenuItem>
                       <DropdownMenuItem className="text-destructive" onClick={openReportDialog}>
                         <Flag className="h-4 w-4 mr-2" /> Report user
@@ -500,10 +500,10 @@ const Messages: React.FC<MessagesProps> = ({ onNavigateTab }) => {
                         <span>For your safety, keep payments and communication inside the app.</span>
                       </div>
                       {messages.map((msg) => {
-                        const isOwn = msg.sender._id === user?._id;
+                        const isOwn = msg.sender.id === user?.id;
                         return (
                           <div
-                            key={msg._id}
+                            key={msg.id}
                             className={`flex ${isOwn ? 'justify-end' : 'justify-start'}`}
                           >
                             <div

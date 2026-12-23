@@ -13,7 +13,7 @@ import { toast } from 'sonner';
 import AdminDataTable, { AdminDataTableColumn } from '@/components/admin/AdminDataTable';
 
 interface Category {
-  _id: string;
+  id: string;
   name: string;
   nameUrdu: string;
   slug: string;
@@ -58,10 +58,10 @@ const AdminCategories: React.FC = () => {
         await adminApi.createCategory(formData);
         toast.success('Category created');
       } else if (dialog.type === 'edit' && dialog.category) {
-        await adminApi.updateCategory(dialog.category._id, formData);
+        await adminApi.updateCategory(dialog.category.id, formData);
         toast.success('Category updated');
       } else if (dialog.type === 'delete' && dialog.category) {
-        await adminApi.deleteCategory(dialog.category._id);
+        await adminApi.deleteCategory(dialog.category.id);
         toast.success('Category deleted');
       }
       setDialog({ open: false, type: 'create', category: null });
@@ -124,7 +124,7 @@ const AdminCategories: React.FC = () => {
           <AdminDataTable
             columns={columns}
             rows={categories}
-            getRowKey={(category) => category._id}
+            getRowKey={(category) => category.id}
             loading={loading}
             emptyTitle={t.common.noResults}
           />

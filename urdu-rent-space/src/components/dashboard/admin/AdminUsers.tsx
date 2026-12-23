@@ -18,7 +18,7 @@ import FilterBar, { ActiveFilter } from '@/components/filters/FilterBar';
 import AdminDataTable, { AdminDataTableColumn } from '@/components/admin/AdminDataTable';
 
 interface User {
-  _id: string;
+  id: string;
   fullName: string;
   email: string;
   phone: string;
@@ -84,7 +84,7 @@ const AdminUsers: React.FC = () => {
     if (!actionDialog.user) return;
     try {
       setActionLoading(true);
-      const userId = actionDialog.user._id;
+      const userId = actionDialog.user.id;
       if (actionDialog.type === 'status') {
         await adminApi.updateUserStatus(userId, { status: actionData.status, reason: actionData.reason });
         toast.success(`User ${actionData.status} successfully`);
@@ -215,7 +215,7 @@ const AdminUsers: React.FC = () => {
           <AdminDataTable
             columns={columns}
             rows={users}
-            getRowKey={(user) => user._id}
+            getRowKey={(user) => user.id}
             loading={loading}
             emptyTitle={t.common.noResults}
           />

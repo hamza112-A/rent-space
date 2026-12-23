@@ -11,7 +11,7 @@ import ListingCard from '@/components/listings/ListingCard';
 import EmptyState from '@/components/common/EmptyState';
 
 interface Listing {
-  _id: string;
+  id: string;
   title: string;
   images: { url: string }[];
   pricing: { daily?: number; hourly?: number; weekly?: number; monthly?: number };
@@ -141,7 +141,7 @@ const Storefront: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 pb-16">
               {listings.map((listing) => (
                 <ListingCard
-                  key={listing._id}
+                  key={listing.id}
                   listing={listing}
                   showRating={false}
                   locationFormat="area-city"

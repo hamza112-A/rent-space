@@ -8,9 +8,9 @@ import { toast } from 'sonner';
 import AdminDataTable, { AdminDataTableColumn } from '@/components/admin/AdminDataTable';
 
 interface Report {
-  _id: string;
-  reportedUser: { _id: string; fullName: string; email: string };
-  reportedBy: { _id: string; fullName: string; email: string };
+  id: string;
+  reportedUser: { id: string; fullName: string; email: string };
+  reportedBy: { id: string; fullName: string; email: string };
   reason: string;
   description?: string;
   createdAt: string;
@@ -46,9 +46,9 @@ const AdminReports: React.FC = () => {
   };
 
   const handleDismiss = async (report: Report) => {
-    setActionLoading(report._id);
+    setActionLoading(report.id);
     try {
-      await adminApi.dismissReport(report.reportedUser._id, report._id);
+      await adminApi.dismissReport(report.reportedUser.id, report.id);
       toast.success('Report dismissed');
       fetchReports();
     } catch (err: any) {
@@ -91,7 +91,7 @@ const AdminReports: React.FC = () => {
               size="sm"
               variant="outline"
               onClick={() => handleDismiss(r)}
-              disabled={actionLoading === r._id}
+              disabled={actionLoading === r.id}
             >
               Dismiss
             </Button>
@@ -119,7 +119,7 @@ const AdminReports: React.FC = () => {
           <AdminDataTable
             columns={columns}
             rows={visibleReports}
-            getRowKey={(r) => r._id}
+            getRowKey={(r) => r.id}
             loading={loading}
             emptyTitle="No open reports"
           />

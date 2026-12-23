@@ -182,7 +182,7 @@ const ListingDetail: React.FC = () => {
       }
       
       const totalAmount = Math.round(pricePerDay * selectedDates.length * 1.05);
-      const bookingId = response.data?.data?._id;
+      const bookingId = response.data?.data?.id;
       
       // Redirect to payment page
       navigate(`/payment/checkout?amount=${totalAmount}&bookingId=${bookingId}`);
@@ -210,7 +210,7 @@ const ListingDetail: React.FC = () => {
     
     try {
       await messageApi.createConversation({
-        participantId: listing?.owner?._id,
+        participantId: listing?.owner?.id,
         listingId,
         content: message,
       });
@@ -681,7 +681,7 @@ const ListingDetail: React.FC = () => {
                     <EmptyState title="No reviews yet" />
                   ) : (
                     reviews.map((review) => (
-                    <div key={review._id} className="p-4 rounded-lg bg-muted/50">
+                    <div key={review.id} className="p-4 rounded-lg bg-muted/50">
                       <div className="flex items-start gap-3">
                         <Avatar>
                           <AvatarImage src={review.reviewerId?.profileImage?.url} />
@@ -890,8 +890,8 @@ const ListingDetail: React.FC = () => {
                     </div>
                   </div>
 
-                  {owner._id && (
-                    <Link to={`/user/${owner._id}`}>
+                  {owner.id && (
+                    <Link to={`/user/${owner.id}`}>
                       <Button variant="outline" className="w-full mt-4">
                         View Profile
                       </Button>

@@ -12,7 +12,7 @@ import FilterBar, { ActiveFilter } from '@/components/filters/FilterBar';
 import AdminDataTable, { AdminDataTableColumn } from '@/components/admin/AdminDataTable';
 
 interface Booking {
-  _id: string;
+  id: string;
   listing: { title: string };
   renter: { fullName: string };
   owner: { fullName: string };
@@ -139,7 +139,7 @@ const AdminBookings: React.FC = () => {
           <AdminDataTable
             columns={columns}
             rows={bookings}
-            getRowKey={(booking) => booking._id}
+            getRowKey={(booking) => booking.id}
             loading={loading}
             emptyTitle={t.common.noResults}
           />

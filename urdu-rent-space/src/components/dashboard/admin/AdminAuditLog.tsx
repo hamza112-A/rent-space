@@ -13,7 +13,7 @@ import { toast } from 'sonner';
 import AdminDataTable, { AdminDataTableColumn } from '@/components/admin/AdminDataTable';
 
 interface AuditEntry {
-  _id: string;
+  id: string;
   admin?: { fullName: string; email: string };
   adminRole: string;
   action: string;
@@ -115,7 +115,7 @@ const AdminAuditLog: React.FC = () => {
           <AdminDataTable
             columns={columns}
             rows={entries}
-            getRowKey={(e) => e._id}
+            getRowKey={(e) => e.id}
             loading={loading}
             emptyTitle="No admin actions recorded yet"
           />

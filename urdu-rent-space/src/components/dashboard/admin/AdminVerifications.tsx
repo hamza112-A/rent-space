@@ -10,7 +10,7 @@ import { toast } from 'sonner';
 import EmptyState from '@/components/common/EmptyState';
 
 interface VerificationUser {
-  _id: string;
+  id: string;
   fullName: string;
   email: string;
   verification: {
@@ -78,7 +78,7 @@ const AdminVerifications: React.FC = () => {
           ) : (
             <div className="space-y-6">
               {users.map((user) => (
-                <div key={user._id} className="p-4 border rounded-lg">
+                <div key={user.id} className="p-4 border rounded-lg">
                   <div className="flex items-center justify-between mb-4">
                     <div>
                       <h3 className="font-medium">{user.fullName}</h3>
@@ -99,11 +99,11 @@ const AdminVerifications: React.FC = () => {
                               </div>
                             ))}
                             <div className="flex gap-2">
-                              <Button size="sm" onClick={() => handleApprove(user._id, 'identity')} disabled={actionLoading === `${user._id}-identity-approve`} className="flex-1">
-                                <CheckCircle className="h-4 w-4 mr-1" />{actionLoading === `${user._id}-identity-approve` ? t.common.loading : t.booking.approved}
+                              <Button size="sm" onClick={() => handleApprove(user.id, 'identity')} disabled={actionLoading === `${user.id}-identity-approve`} className="flex-1">
+                                <CheckCircle className="h-4 w-4 mr-1" />{actionLoading === `${user.id}-identity-approve` ? t.common.loading : t.booking.approved}
                               </Button>
-                              <Button size="sm" variant="destructive" onClick={() => handleReject(user._id, 'identity')} disabled={actionLoading === `${user._id}-identity-reject`} className="flex-1">
-                                <X className="h-4 w-4 mr-1" />{actionLoading === `${user._id}-identity-reject` ? t.common.loading : t.booking.rejected}
+                              <Button size="sm" variant="destructive" onClick={() => handleReject(user.id, 'identity')} disabled={actionLoading === `${user.id}-identity-reject`} className="flex-1">
+                                <X className="h-4 w-4 mr-1" />{actionLoading === `${user.id}-identity-reject` ? t.common.loading : t.booking.rejected}
                               </Button>
                             </div>
                           </div>
@@ -121,11 +121,11 @@ const AdminVerifications: React.FC = () => {
                               </div>
                             )}
                             <div className="flex gap-2">
-                              <Button size="sm" onClick={() => handleApprove(user._id, 'biometric')} disabled={actionLoading === `${user._id}-biometric-approve`} className="flex-1">
-                                <CheckCircle className="h-4 w-4 mr-1" />{actionLoading === `${user._id}-biometric-approve` ? t.common.loading : t.booking.approved}
+                              <Button size="sm" onClick={() => handleApprove(user.id, 'biometric')} disabled={actionLoading === `${user.id}-biometric-approve`} className="flex-1">
+                                <CheckCircle className="h-4 w-4 mr-1" />{actionLoading === `${user.id}-biometric-approve` ? t.common.loading : t.booking.approved}
                               </Button>
-                              <Button size="sm" variant="destructive" onClick={() => handleReject(user._id, 'biometric')} disabled={actionLoading === `${user._id}-biometric-reject`} className="flex-1">
-                                <X className="h-4 w-4 mr-1" />{actionLoading === `${user._id}-biometric-reject` ? t.common.loading : t.booking.rejected}
+                              <Button size="sm" variant="destructive" onClick={() => handleReject(user.id, 'biometric')} disabled={actionLoading === `${user.id}-biometric-reject`} className="flex-1">
+                                <X className="h-4 w-4 mr-1" />{actionLoading === `${user.id}-biometric-reject` ? t.common.loading : t.booking.rejected}
                               </Button>
                             </div>
                           </div>
