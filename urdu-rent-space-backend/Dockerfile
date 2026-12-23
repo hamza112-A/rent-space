@@ -41,8 +41,15 @@ FROM base AS runtime
 ENV NODE_ENV=production
 
 # tini as PID 1: forwards signals and reaps zombies correctly, unlike `node`
-# running directly as PID 1.
-RUN apk add --no-cache tini=0.19.0-r3
+# running directly as PID 1. apk upgrade patches OS packages (e.g. busybox
+# CVEs) that can lag behind the floating `node:22-alpine` tag's last pull.
+RUN apk upgrade --no-cache && apk add --no-cache tini=0.19.0-r3
+
+# The base image's bundled npm CLI (and npx/corepack) are a build-time tool,
+# never invoked at runtime (CMD calls `node` directly) — removing them drops
+# their vendored dependency tree (pacote, sigstore, tar, cross-spawn, etc.),
+# the single biggest source of CVEs Trivy found in this image.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 
 COPY --from=deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=generate --chown=node:node /app/node_modules/.prisma ./node_modules/.prisma
