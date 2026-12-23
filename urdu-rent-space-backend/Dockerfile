@@ -5,14 +5,16 @@ FROM node:${NODE_VERSION}-alpine AS base
 WORKDIR /app
 
 # ---- deps: production node_modules only, cached across builds. `prisma`
-# (the CLI) is only an optional peer of @prisma/client, pulled in just to
-# run `prisma generate` — omitting it here drops it and its vulnerable
-# transitive deps (effect, mysql2, deepmerge-ts) from the runtime image
-# entirely; the `generate` stage below produces the real client instead. ----
+# (the CLI) lives in devDependencies, so --omit=dev alone drops it and its
+# vulnerable transitive deps (effect, mysql2, deepmerge-ts) from the runtime
+# image; the `generate` stage below produces the real client instead.
+# Deliberately NOT --omit=optional too: sharp's platform-specific binary
+# (@img/sharp-linuxmusl-arm64 etc.) ships as an optionalDependency, and
+# omitting optional deps here breaks image processing at runtime. ----
 FROM base AS deps
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --omit=dev --omit=optional
+    npm ci --omit=dev
 
 # ---- generate: full deps (incl. the `prisma` CLI) just to run `prisma
 # generate` against the real schema. Only its node_modules/.prisma output
