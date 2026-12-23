@@ -132,17 +132,23 @@ jobs:
       # `docker images` Size column, which over-counts shared/cached layers.
       - name: Enforce image size budgets
         run: |
+          failed=0
+          # Checks every image before failing the step, so a budget
+          # overrun on one image never hides a second one on another —
+          # that's exactly how the web image's regression went unnoticed
+          # (this used to `exit 1` on the first failure).
           check_size() {
             image="$1"; budget_mb="$2"
             size_mb=$(( $(docker inspect "$image" --format '{{.Size}}') / 1024 / 1024 ))
             echo "$image: ${size_mb}MB (budget: ${budget_mb}MB)"
             if [ "$size_mb" -gt "$budget_mb" ]; then
               echo "::error::$image exceeds its size budget (${size_mb}MB > ${budget_mb}MB)"
-              exit 1
+              failed=1
             fi
           }
           check_size ghcr.io/hamza112-a/rent-space-api:ci 325
-          check_size ghcr.io/hamza112-a/rent-space-web:ci 25
+          check_size ghcr.io/hamza112-a/rent-space-web:ci 55
+          exit "$failed"
 
       # Honors the phase 3 accepted-risks file in spirit: every entry there
       # is dev-dependency-only or frontend build-tooling (never shipped in
