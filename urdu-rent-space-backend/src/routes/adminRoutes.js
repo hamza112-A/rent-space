@@ -434,7 +434,7 @@ router.get('/payouts', requireAdminRole('finance'), asyncHandler(async (req, res
   res.json({
     success: true,
     data: payouts,
-    totals: totalsRaw.map((r) => ({ _id: r.status, amount: r._sum.amount || 0, count: r._count._all })),
+    totals: totalsRaw.map((r) => ({ id: r.status, amount: r._sum.amount || 0, count: r._count._all })),
     pagination: { page: Number(page), limit: Number(limit), total, totalPages: Math.ceil(total / limit) }
   });
 }));
@@ -592,8 +592,8 @@ router.get('/analytics/revenue', requireAdminRole('finance'), asyncHandler(async
       revenueGrowth,
       totalBookings,
       avgBookingValue: Math.round(Number(avgBookingAgg._avg.pricingTotalAmount || 0)),
-      dailyRevenue: dailyRevenueRaw.map((r) => ({ _id: r.date, revenue: Number(r.revenue), bookings: Number(r.bookings) })),
-      bookingsByStatus: bookingsByStatus.map((r) => ({ _id: r.status, count: r._count._all }))
+      dailyRevenue: dailyRevenueRaw.map((r) => ({ id: r.date, revenue: Number(r.revenue), bookings: Number(r.bookings) })),
+      bookingsByStatus: bookingsByStatus.map((r) => ({ id: r.status, count: r._count._all }))
     }
   });
 }));
@@ -623,8 +623,8 @@ router.get('/analytics/users', requireAdminRole('support', 'finance'), asyncHand
     data: {
       newUsers,
       userGrowth,
-      dailyRegistrations: dailyRegistrationsRaw.map((r) => ({ _id: r.date, count: Number(r.count) })),
-      roleDistribution: roleDistribution.map((r) => ({ _id: r.role, count: r._count._all }))
+      dailyRegistrations: dailyRegistrationsRaw.map((r) => ({ id: r.date, count: Number(r.count) })),
+      roleDistribution: roleDistribution.map((r) => ({ id: r.role, count: r._count._all }))
     }
   });
 }));
@@ -640,7 +640,7 @@ router.get('/analytics/listings', requireAdminRole('support', 'finance'), asyncH
   ]);
 
   const categoryDistribution = categoryDistributionRaw
-    .map((r) => ({ _id: r.category, count: r._count._all }))
+    .map((r) => ({ id: r.category, count: r._count._all }))
     .sort((a, b) => b.count - a.count);
 
   res.json({ success: true, data: { newListings, totalListings, categoryDistribution } });

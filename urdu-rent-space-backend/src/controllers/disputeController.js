@@ -555,11 +555,11 @@ exports.getDisputeStatistics = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     data: {
-      byStatus: byStatus.map((r) => ({ _id: r.status, count: r._count._all })),
-      byCategory: byCategory.map((r) => ({ _id: r.category, count: r._count._all })),
-      byPriority: byPriority.map((r) => ({ _id: r.priority, count: r._count._all })),
-      totalAwarded: [{ _id: null, total: Number(totalAwardedAgg._sum.awardedAmount || 0) }],
-      avgResolutionTime: [{ _id: null, avgTime }]
+      byStatus: byStatus.map((r) => ({ id: r.status, count: r._count._all })),
+      byCategory: byCategory.map((r) => ({ id: r.category, count: r._count._all })),
+      byPriority: byPriority.map((r) => ({ id: r.priority, count: r._count._all })),
+      totalAwarded: [{ total: Number(totalAwardedAgg._sum.awardedAmount || 0) }],
+      avgResolutionTime: [{ avgTime }]
     }
   });
 });
