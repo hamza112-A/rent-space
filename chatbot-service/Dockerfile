@@ -11,8 +11,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-# ---- deps: install into a venv, kept separate from the runtime stage's
-# copy of the app so the final image never holds pip/setuptools/wheel. ----
+# ---- deps: install into a venv. pip/setuptools/wheel (and setuptools'
+# own jaraco.context dependency) are build-time tools, never imported at
+# runtime — stripped in `runtime` below, same reasoning as the backend
+# Dockerfile's npm removal: the single biggest source of CVEs Trivy found. ----
 FROM base AS deps
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
@@ -35,6 +37,15 @@ RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 RUN addgroup --system app && adduser --system --ingroup app app
 
 COPY --from=deps --chown=app:app /opt/venv /opt/venv
+RUN /opt/venv/bin/python -m pip uninstall -y jaraco.context wheel setuptools pip
+
+# The base image's own system Python (outside /opt/venv, never used by this
+# app — PATH prioritizes the venv) ships its own pip/setuptools/wheel, with
+# setuptools vendoring its own bundled wheel/jaraco.context copies too. All
+# dead weight at runtime, and exactly what Trivy's earlier scan actually
+# found (the venv's own copies were already clean).
+RUN /usr/local/bin/python3 -m pip uninstall -y wheel setuptools pip
+
 COPY --chown=app:app app/ ./app/
 
 ARG APP_VERSION
