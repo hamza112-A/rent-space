@@ -1,0 +1,8 @@
+# Declarative record of the namespace (already created imperatively via
+# `kubectl create namespace rentspace` when the cluster was first set up).
+# Re-applying this is a no-op; it exists so the namespace is reproducible
+# from this directory alone if the cluster is ever rebuilt.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rentspace

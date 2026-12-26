@@ -28,8 +28,10 @@ CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "8080"]
 FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
 
 # Defaults so a plain `docker run` without -e still works; override
-# API_UPSTREAM per environment (e.g. compose sets it to the api service name).
+# API_UPSTREAM/CHATBOT_UPSTREAM per environment (e.g. compose sets them to
+# the api/chatbot service names).
 ENV API_UPSTREAM=api:5000 \
+    CHATBOT_UPSTREAM=chatbot:8000 \
     NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 \
     NGINX_ENVSUBST_OUTPUT_DIR=/tmp/conf.d
 

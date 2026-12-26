@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: rentspace
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      imagePullSecrets:
+        - name: ecr-pull-secret
+      containers:
+        - name: api
+          image: 895280308489.dkr.ecr.eu-north-1.amazonaws.com/rentspace-backend:latest
+          ports:
+            - containerPort: 5000
+          envFrom:
+            - configMapRef:
+                name: rentspace-config
+            - secretRef:
+                name: rentspace-secrets
+          # Liveness mirrors the image's own HEALTHCHECK (a Mongo/DB blip
+          # shouldn't restart the container); readiness gates traffic on
+          # the DB actually being reachable, same split as compose.yaml.
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 5000
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 5000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "150Mi"
+            limits:
+              memory: "400Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: rentspace
+spec:
+  selector:
+    app: api
+  ports:
+    - port: 5000
+      targetPort: 5000

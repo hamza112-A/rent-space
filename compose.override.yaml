@@ -40,12 +40,37 @@ services:
         - action: rebuild
           path: ./urdu-rent-space-backend/package-lock.json
 
+  chatbot:
+    build:
+      context: ./chatbot-service
+      target: dev
+    env_file: chatbot-service/.env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-rentspace}:${POSTGRES_PASSWORD:-rentspace}@postgres:5432/${POSTGRES_DB:-rentspace_dev}
+      CORS_ORIGINS: http://localhost:8080
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks:
+      - app
+      - data
+    develop:
+      watch:
+        - action: sync
+          path: ./chatbot-service/app
+          target: /app/app
+        - action: rebuild
+          path: ./chatbot-service/requirements.txt
+
   web:
     build:
       context: ./urdu-rent-space
       target: dev
     environment:
       VITE_DEV_PROXY_TARGET: http://api:5000
+      VITE_DEV_CHAT_PROXY_TARGET: http://chatbot:8000
     ports:
       - "127.0.0.1:8080:8080"
     develop:

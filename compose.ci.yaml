@@ -28,6 +28,15 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  chatbot:
+    build:
+      context: ./chatbot-service
+      target: runtime
+    env_file: chatbot-service/ci.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   web:
     build:
       context: ./urdu-rent-space

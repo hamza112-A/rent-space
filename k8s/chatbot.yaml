@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chatbot
+  namespace: rentspace
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: chatbot
+  template:
+    metadata:
+      labels:
+        app: chatbot
+    spec:
+      imagePullSecrets:
+        - name: ecr-pull-secret
+      containers:
+        - name: chatbot
+          image: 895280308489.dkr.ecr.eu-north-1.amazonaws.com/rentspace-chatbot:latest
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: chatbot-config
+          env:
+            # asyncpg (unlike Prisma) doesn't understand the `?schema=`
+            # query param, so this uses its own key without it.
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: rentspace-secrets
+                  key: CHATBOT_DATABASE_URL
+            - name: GROQ_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: rentspace-secrets
+                  key: GROQ_API_KEY
+          livenessProbe:
+            httpGet:
+              path: /chatbot/health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /chatbot/health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "150Mi"
+            limits:
+              memory: "350Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chatbot
+  namespace: rentspace
+spec:
+  selector:
+    app: chatbot
+  ports:
+    - port: 8000
+      targetPort: 8000

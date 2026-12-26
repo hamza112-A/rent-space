@@ -20,10 +20,18 @@ services:
       - app
       - data
 
+  chatbot:
+    image: ghcr.io/hamza112-a/rent-space-chatbot:${TAG:-local}
+    networks:
+      - app
+      - data
+
   web:
     image: ghcr.io/hamza112-a/rent-space-web:${TAG:-local}
     depends_on:
       api:
+        condition: service_healthy
+      chatbot:
         condition: service_healthy
     networks:
       - app

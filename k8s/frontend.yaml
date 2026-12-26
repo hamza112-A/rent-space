@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: rentspace
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      imagePullSecrets:
+        - name: ecr-pull-secret
+      containers:
+        - name: web
+          image: 895280308489.dkr.ecr.eu-north-1.amazonaws.com/rentspace-frontend:latest
+          ports:
+            - containerPort: 8080
+          env:
+            # Must be fully-qualified: nginx's own `resolver` directive
+            # does a raw DNS query and does NOT apply the pod's ndots/
+            # search-domain expansion that getaddrinfo (wget, curl, etc.)
+            # uses automatically — a bare "api" query to CoreDNS 404s.
+            - name: API_UPSTREAM
+              value: "api.rentspace.svc.cluster.local:5000"
+            - name: CHATBOT_UPSTREAM
+              value: "chatbot.rentspace.svc.cluster.local:8000"
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "30Mi"
+            limits:
+              memory: "80Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: rentspace
+spec:
+  selector:
+    app: web
+  ports:
+    - port: 8080
+      targetPort: 8080

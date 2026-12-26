@@ -1,0 +1,29 @@
+# One-shot migration job — rerun by deleting and reapplying (`kubectl
+# delete job migrate -n rentspace --ignore-not-found && kubectl apply -f
+# k8s/migrate-job.yaml`) before each deploy that adds a migration, same
+# role as compose.override.yaml's `migrate` service.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  namespace: rentspace
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      imagePullSecrets:
+        - name: ecr-pull-secret
+      containers:
+        - name: migrate
+          # `:latest` is the `runtime` target, which has no `prisma` CLI by
+          # design (see urdu-rent-space-backend/Dockerfile) — this needs
+          # the `dev` target's full install instead, pushed as `:migrate`.
+          image: 895280308489.dkr.ecr.eu-north-1.amazonaws.com/rentspace-backend:migrate
+          command: ["npx", "prisma", "migrate", "deploy"]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: rentspace-secrets
+                  key: DATABASE_URL

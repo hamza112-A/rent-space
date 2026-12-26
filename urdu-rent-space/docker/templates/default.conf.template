@@ -12,6 +12,7 @@ server {
     # (set as a Dockerfile default).
     resolver ${NGINX_LOCAL_RESOLVERS} valid=10s;
     set $api_upstream ${API_UPSTREAM};
+    set $chatbot_upstream ${CHATBOT_UPSTREAM};
 
     location = /healthz {
         access_log off;
@@ -63,6 +64,21 @@ server {
         # rollout (phase 7) — non-idempotent requests aren't retried by
         # default, so this can't double-submit a payment.
         proxy_next_upstream error timeout;
+    }
+
+    # The chatbot's own routes are already prefixed /chatbot/... (see
+    # app/main.py), so this proxies the whole path through unchanged.
+    location /chatbot/ {
+        include /etc/nginx/snippets/security-headers.conf;
+        proxy_pass http://$chatbot_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # The chat endpoint streams its response (StreamingResponse).
+        proxy_buffering off;
+        proxy_read_timeout 120s;
     }
 
     location /socket.io/ {
