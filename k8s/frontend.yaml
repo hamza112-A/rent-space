@@ -29,6 +29,18 @@ spec:
               value: "api.rentspace.svc.cluster.local:5000"
             - name: CHATBOT_UPSTREAM
               value: "chatbot.rentspace.svc.cluster.local:8000"
+          # nginx.conf already points every writable path (pid, envsubst
+          # output, client/proxy/fastcgi/uwsgi/scgi temp dirs) at /tmp —
+          # that's the only thing this image needs writable.
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           livenessProbe:
             httpGet:
               path: /healthz
@@ -47,6 +59,9 @@ spec:
               memory: "30Mi"
             limits:
               memory: "80Mi"
+      volumes:
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

@@ -27,3 +27,19 @@ spec:
                 secretKeyRef:
                   name: rentspace-secrets
                   key: DATABASE_URL
+            # npx/prisma look here for cache/config; /tmp is the only
+            # writable path with readOnlyRootFilesystem below.
+            - name: HOME
+              value: "/tmp"
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

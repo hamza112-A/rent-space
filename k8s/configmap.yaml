@@ -25,8 +25,10 @@ data:
   EMAIL_HOST: "smtp.gmail.com"
   EMAIL_PORT: "587"
   EMAIL_USER: "placeholder@example.com"
-  EMAIL_PASSWORD: "placeholder"
   EMAIL_FROM: "placeholder@example.com"
+  # EMAIL_PASSWORD lives in the rentspace-secrets Secret, not here — Trivy's
+  # config scan (KSV-0109) flags any password/secret-shaped key in a
+  # ConfigMap, placeholder value or not.
 ---
 # Chatbot's own non-secret config.
 apiVersion: v1

@@ -36,6 +36,15 @@ spec:
                 secretKeyRef:
                   name: rentspace-secrets
                   key: GROQ_API_KEY
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           livenessProbe:
             httpGet:
               path: /chatbot/health
@@ -54,6 +63,9 @@ spec:
               memory: "150Mi"
             limits:
               memory: "350Mi"
+      volumes:
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
