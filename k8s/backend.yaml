@@ -13,6 +13,13 @@ spec:
       labels:
         app: api
     spec:
+      # Pod-level securityContext, separate from each container's own
+      # (KSV-0118 checks both the pod and the container for an explicit,
+      # non-default context).
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       imagePullSecrets:
         - name: ecr-pull-secret
       containers:

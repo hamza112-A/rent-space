@@ -13,6 +13,10 @@ spec:
       labels:
         app: chatbot
     spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       imagePullSecrets:
         - name: ecr-pull-secret
       containers:
